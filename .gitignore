@@ -6,6 +6,7 @@ local.properties
 keystore.properties
 *.jks
 *.keystore
+.debug/
 .idea/
 *.iml
 hs_err_pid*.log

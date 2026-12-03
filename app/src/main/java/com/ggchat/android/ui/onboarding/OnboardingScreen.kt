@@ -70,7 +70,7 @@ fun OnboardingScreen(
     ) {
         Spacer(Modifier.height(48.dp))
         Text(
-            text = "GG Chat",
+            text = "IrminSeek",
             fontSize = 30.sp,
             fontWeight = FontWeight.SemiBold,
             color = colors.textPrimary,

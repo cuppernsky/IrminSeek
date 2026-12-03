@@ -67,7 +67,7 @@ fun HelpFaqPage(onBack: () -> Unit) {
         // M663：联系方式 + 防诈骗提醒（只放公开工作邮箱/仓库/爱发电，不放私人号码）
         Spacer(Modifier.height(16.dp))
         Text(
-            text = "联系开发者",
+            text = "本应用基于以下应用开发",
             fontSize = 14.sp,
             lineHeight = 22.sp,
             fontWeight = FontWeight.SemiBold,
@@ -76,15 +76,12 @@ fun HelpFaqPage(onBack: () -> Unit) {
         )
         SubCard {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                ContactRow("邮箱", com.ggchat.android.data.SupportLinks.CONTACT_EMAIL)
-                if (com.ggchat.android.data.SupportLinks.REPO_URL.isNotBlank()) {
-                    ContactRow("GitHub", com.ggchat.android.data.SupportLinks.REPO_URL)
-                }
-                ContactRow("爱发电", com.ggchat.android.data.SupportLinks.SPONSOR_URL)
+                ContactRow("原应用", "https://github.com/ikunboy982688/ggchat")
+                ContactRow("修改者", "https://github.com/cuppernsky/IrminSeek")
             }
         }
         Text(
-            text = "作者不会主动向你索要 API Key、验证码或任何转账。任何以「GG Chat 作者」名义联系你、" +
+            text = "作者不会主动向你索要 API Key、验证码或任何转账。任何以「本应用作者」名义联系你、" +
                 "要求提供 Key 或付款的，都是冒充。",
             fontSize = 12.sp,
             lineHeight = 19.sp,

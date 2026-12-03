@@ -66,4 +66,33 @@ class SessionSerializationTest {
         val decoded = json.decodeFromString(StoredSession.serializer(), withExtra)
         assertEquals("s3", decoded.id)
     }
+
+    @Test
+    fun branchAndMessageIdsRoundTrip() {
+        val session = StoredSession(id = "s4", title = "分支", updatedAt = 1L)
+        session.messages += StoredMessage(
+            role = "user",
+            text = "旧提问",
+            msgId = "m1",
+            insertedAt = 1L,
+        )
+        session.messages += StoredMessage(role = "assistant", text = "旧回答", msgId = "m2", parentMsgId = "m1")
+        session.messages += StoredMessage(
+            role = "user",
+            text = "新提问",
+            msgId = "m3",
+            insertedAt = 2L,
+        )
+        session.branches += StoredBranch(anchorMsgId = null, messages = session.messages.take(2))
+
+        val encoded = json.encodeToString(StoredSession.serializer(), session)
+        val decoded = json.decodeFromString(StoredSession.serializer(), encoded)
+
+        assertEquals(session, decoded)
+        assertEquals(1, decoded.branches.size)
+        assertEquals(null, decoded.branches[0].anchorMsgId)
+        assertEquals("m1", decoded.branches[0].messages.first().msgId)
+        assertEquals("m1", decoded.messages[1].parentMsgId)
+        assertEquals("m3", decoded.messages[2].msgId)
+    }
 }

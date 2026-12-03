@@ -34,6 +34,10 @@ data class ChatMessage(
     val versionIndex: Int = 0,
     /** M509：这一轮用量的明细（参考版 「本轮消耗额度」面板的数据）。 */
     val usageBreakdown: UsageBreakdown? = null,
+    /** 对话分支：该 user 消息所在分叉点的兄弟分支总数（>1 时显示 < n/m > 切换器）。 */
+    val branchCount: Int = 0,
+    /** 对话分支：当前显示的是第几个兄弟分支（0-based）。 */
+    val branchIndex: Int = 0,
 ) {
     val isFinished: Boolean get() = status == "FINISHED"
     val isStreaming: Boolean get() = status == "WIP"

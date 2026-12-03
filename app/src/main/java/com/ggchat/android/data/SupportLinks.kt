@@ -22,7 +22,7 @@ object SupportLinks {
      * 形如 `https://raw.githubusercontent.com/<owner>/<repo>/main/latest.json`；
      * 留空 = 「检查更新」只显示当前版本（仓库还没建时就是这样）。
      */
-    const val UPDATE_URL: String = "https://raw.githubusercontent.com/ikunboy982688/ggchat/main/latest.json"
+    const val UPDATE_URL: String = "https://raw.githubusercontent.com/cuppernsky/IrminSeek/main/latest.json"
 
     /**
      * M682：镜像地址 —— raw.githubusercontent.com 在国内经常连不上，
@@ -37,12 +37,12 @@ object SupportLinks {
      * 以后加镜像前，先在真机上确认「改完 latest.json 几分钟内能看到新内容」，否则别加。
      */
     val UPDATE_MIRRORS: List<String> = listOf(
-        "https://gh-proxy.com/https://raw.githubusercontent.com/ikunboy982688/ggchat/main/latest.json",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/cuppernsky/IrminSeek/main/latest.json",
     )
 
     /** 按「首选 → 镜像」顺序给出要尝试的地址（空串自动跳过）。 */
     fun updateUrls(): List<String> = (listOf(UPDATE_URL) + UPDATE_MIRRORS).filter { it.isNotBlank() }
 
     /** M663：项目仓库地址（留空 = 不显示 GitHub 一行）。 */
-    const val REPO_URL: String = "https://github.com/ikunboy982688/ggchat"
+    const val REPO_URL: String = "https://github.com/cuppernsky/IrminSeek"
 }

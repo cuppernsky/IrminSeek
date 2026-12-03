@@ -153,6 +153,8 @@ fun MessageList(
     searchHighlightIndex: Int? = null,
     /** M427：切换同一轮回答的版本（messageId, 版本下标） */
     onSwitchVersion: (Long, Int) -> Unit = { _, _ -> },
+    /** 对话分支：切换某条 user 消息所在分叉点的兄弟分支（messageId, 目标分支下标） */
+    onSwitchBranch: (Long, Int) -> Unit = { _, _ -> },
     /** M505：继续生成（assistant prefill 续写，官方 `continueReply`） */
     onContinue: () -> Unit = {},
     /** M505：最后一条回答是否可续写（由 ChatViewModel.canContinue 判定） */
@@ -280,7 +282,8 @@ fun MessageList(
                         onEditUser = { onEditUser(index) },
                         onEditAnswer = { onEditAnswer(index) },
                         onShare = { onShare(index) },
-                        onSwitchVersion = onSwitchVersion,
+onSwitchVersion = onSwitchVersion,
+                        onSwitchBranch = onSwitchBranch,
                         onContinue = onContinue,
                         canContinue = canContinue,
                         // M458：等待态按这一轮用户消息的附件分流（官方 ）：任意非图片 →
@@ -343,6 +346,8 @@ private fun MessageItem(
     shareMode: Boolean = false,
     onShare: () -> Unit = {},
     onSwitchVersion: (Long, Int) -> Unit = { _, _ -> },
+    /** 对话分支：切换 user 消息的兄弟分支（messageId, 目标分支下标） */
+    onSwitchBranch: (Long, Int) -> Unit = { _, _ -> },
     /** M505：继续生成 */
     onContinue: () -> Unit = {},
     canContinue: Boolean = false,
@@ -359,7 +364,7 @@ private fun MessageItem(
     streamingText: () -> String = { "" },
 ) {
     if (message.role == Role.USER) {
-        UserMessage(message, onEditUser)
+        UserMessage(message, onEditUser, onSwitchBranch)
     } else {
         AssistantMessage(
             message, isLast, onRegenerate, onCopy, onReadAloud, speaking, speechPlaying, onStopSpeak,
@@ -402,7 +407,11 @@ private fun SelectCircle(selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun UserMessage(message: ChatMessage, onEdit: () -> Unit) {
+private fun UserMessage(
+    message: ChatMessage,
+    onEdit: () -> Unit,
+    onSwitchBranch: (Long, Int) -> Unit = { _, _ -> },
+) {
     val colors = LocalDsColors.current
     val type = LocalDsType.current
     val text = message.fragments.filterIsInstance<RequestFragment>().joinToString("") { it.content }
@@ -515,6 +524,14 @@ private fun UserMessage(message: ChatMessage, onEdit: () -> Unit) {
                     }
                 }
             }
+        }
+        // 对话分支：编辑提问后保留的历史分支，可在此用 < n/m > 切换
+        if (message.branchCount > 1) {
+            VersionSwitcher(
+                count = message.branchCount,
+                index = message.branchIndex,
+                onSelect = { onSwitchBranch(message.messageId, it) },
+            )
         }
     }
 }

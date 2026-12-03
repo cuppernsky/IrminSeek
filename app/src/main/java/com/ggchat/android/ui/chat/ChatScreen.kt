@@ -692,6 +692,7 @@ fun ChatScreen(vm: ChatViewModel = viewModel()) {
                         onEditUser = vm::editFrom,
                         onEditAnswer = vm::editAnswer,
                         onSwitchVersion = vm::switchVersion,
+                        onSwitchBranch = vm::switchBranch,
                         // M505：继续生成（最后一条被截断/被停止的回答才有按钮）
                         onContinue = vm::continueReply,
                         canContinue = vm.canContinue(),

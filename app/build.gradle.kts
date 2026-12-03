@@ -16,9 +16,10 @@ plugins {
 android {
     namespace = "com.ggchat.android"
     compileSdk = 36
+    buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "com.ggchat.android"
+        applicationId = "com.github.cuppernsky.irminseek"
         minSdk = 24
         targetSdk = 36
         // 版本号规则：major*10000 + minor*100 + patch（见 docs/VERSIONING.md）
@@ -50,6 +51,15 @@ android {
                 keyPassword = ksProps.getProperty("keyPassword")
             }
         }
+        create("debugLocal") {
+            val dbgStore = rootProject.file(".debug/debug.keystore")
+            if (dbgStore.exists()) {
+                storeFile = dbgStore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
@@ -61,6 +71,8 @@ android {
             // 便于用 `--es send_image <path>` 这类调试入口在真机上验证（正式发布不受影响）。
             if (rootProject.file("keystore.properties").exists()) {
                 signingConfig = signingConfigs.getByName("release")
+            } else if (rootProject.file(".debug/debug.keystore").exists()) {
+                signingConfig = signingConfigs.getByName("debugLocal")
             }
         }
         release {

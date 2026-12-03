@@ -25,6 +25,7 @@ import com.ggchat.android.core.protocol.ChatStreamReducer
 import com.ggchat.android.core.protocol.SseEvent
 import com.ggchat.android.data.SessionStore
 import com.ggchat.android.data.SettingsStore
+import com.ggchat.android.data.StoredBranch
 import com.ggchat.android.data.StoredMessage
 import com.ggchat.android.data.StoredOpenLink
 import com.ggchat.android.data.StoredSearch
@@ -35,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 enum class ChatMode(val model: String, val label: String) {
     FAST("deepseek-flash", "快速模式"),
@@ -270,7 +272,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         // M525：预设里的开场白 → 新会话的第一条 assistant 消息（用户能编辑/删除，模型也会接着它说）
         val opening = currentPreset().openingText()
         if (opening.isNotBlank()) {
-            session.messages += StoredMessage(role = "assistant", text = opening)
+            session.messages += StoredMessage(
+                role = "assistant",
+                text = opening,
+                msgId = UUID.randomUUID().toString(),
+                insertedAt = System.currentTimeMillis(),
+            )
         }
         sessions += session
         current = session
@@ -604,8 +611,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (state.sending || (text.isEmpty() && attachments.isEmpty())) return
 
         // M660：**没有 API Key 时先给可执行的提示**（release 包已不再内置 Key，见 M651）。
-        // 否则请求会带着空 Authorization 出去，用户只看到一句 401，不知道要填 Key。
-        if (com.ggchat.android.data.ApiKeyStore(getApplication()).effectiveKey().isBlank()) {
+        // 但启用第三方接口时用的是它自己的 Key，这时不应再被「官方 Key 未填」卡住。
+        val activeProviderForCheck = providers.active()
+        if (activeProviderForCheck == null &&
+            com.ggchat.android.data.ApiKeyStore(getApplication()).effectiveKey().isBlank()
+        ) {
             state = state.copy(
                 error = "还没有配置 API Key —— 打开「设置 → 账号管理」填入 sk- 开头的密钥即可开始对话",
             )
@@ -615,11 +625,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         // M430：短文本类附件直接内联进请求；图片/文档在发送协程里走 Files API
         val requestText = AttachmentPrompt.build(text, attachments) { a -> readTextAttachment(a) }
 
-        // 编辑态下发送：从被编辑的那条消息截断，再用新文本替换（官方「修改输入」语义）
+        // 编辑态下发送：不再删除后续，而是把「被编辑的提问及其后续」整体保留为一个分支，
+        // 新提问作为同一分叉点下的另一个分支（对齐官方网页端的分支语义）。
         val editing = state.editingIndex
+        var parentMsgId: String? = current.messages.lastOrNull()?.msgId
         if (editing != null) {
             if (editing in current.messages.indices) {
+                val oldTail = current.messages.drop(editing)
+                val anchor = current.messages.getOrNull(editing - 1)?.msgId
+                parentMsgId = anchor
                 while (current.messages.size > editing) current.messages.removeAt(current.messages.lastIndex)
+                // 旧分支存入分支池（按分叉点去重），历史因此得以保留
+                val firstId = oldTail.firstOrNull()?.msgId
+                if (oldTail.isNotEmpty() && !firstId.isNullOrBlank()) {
+                    current.branches.removeAll {
+                        it.anchorMsgId == anchor && it.messages.firstOrNull()?.msgId == firstId
+                    }
+                    current.branches += StoredBranch(anchorMsgId = anchor, messages = oldTail.toList())
+                }
                 restore(current)
             }
             state = state.copy(editingIndex = null, editDraft = "")
@@ -627,7 +650,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
         // 全删光之后（或任何 current 还不在 sessions 里的情况）先挂进去，否则 persist() 只写 sessions，消息会丢
         if (sessions.none { it.id == current.id }) sessions += current
-        current.messages += StoredMessage(role = "user", text = text, attachments = attachments)
+        current.messages += StoredMessage(
+            role = "user",
+            text = text,
+            attachments = attachments,
+            msgId = UUID.randomUUID().toString(),
+            parentMsgId = parentMsgId,
+            insertedAt = System.currentTimeMillis(),
+        )
         current.updatedAt = System.currentTimeMillis()
         if (current.title == "新对话" || current.title.isBlank()) {
             current.title = (text.ifBlank { attachments.firstOrNull()?.name.orEmpty() }).take(18)
@@ -708,7 +738,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val answer = head + r.text.ifBlank {
                     acc.toString().ifBlank { "（工具已执行，但没有文字回答）" }
                 } + capNote
-                current.messages += StoredMessage(role = "assistant", text = answer)
+                current.messages += StoredMessage(
+                    role = "assistant",
+                    text = answer,
+                    msgId = UUID.randomUUID().toString(),
+                    parentMsgId = current.messages.lastOrNull { it.role == "user" }?.msgId,
+                    insertedAt = System.currentTimeMillis(),
+                )
                 current.updatedAt = System.currentTimeMillis()
                 state = state.copy(sending = false, streaming = null, messages = buildMessages())
                 persist()
@@ -1079,6 +1115,47 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
         )
         persist()
         state = state.copy(messages = buildMessages())
+    }
+
+    /**
+     * 切换到「某条 user 消息所在分叉点」的第 [targetIndex] 个兄弟分支。
+     * 当前分支（从该 user 到末尾）会存入 branches，目标分支被取出接到当前位置，历史全部保留。
+     */
+    fun switchBranch(messageId: Long, targetIndex: Int) {
+        if (state.sending) return
+        val position = messageId.toInt()
+        val stored = current.messages.getOrNull(position) ?: return
+        if (stored.role != "user") return
+        val parentId = current.messages.getOrNull(position - 1)?.msgId
+        val currentTail = current.messages.drop(position)
+        if (currentTail.isEmpty()) return
+
+        data class Sib(val id: String, val at: Long, val messages: List<StoredMessage>)
+        val sibs = mutableListOf<Sib>()
+        sibs += Sib(stored.msgId, stored.insertedAt ?: Long.MAX_VALUE, currentTail)
+        current.branches.filter { it.anchorMsgId == parentId && it.messages.isNotEmpty() }.forEach { b ->
+            val first = b.messages.first()
+            sibs += Sib(first.msgId, first.insertedAt ?: Long.MAX_VALUE, b.messages)
+        }
+        sibs.sortWith(compareBy({ it.at }, { it.id }))
+        val target = sibs.getOrNull(targetIndex) ?: return
+        if (target.id == stored.msgId) return
+
+        // 当前分支存回分支池（覆盖同 id 旧副本），目标分支移除
+        current.branches.removeAll {
+            it.anchorMsgId == parentId && it.messages.firstOrNull()?.msgId == stored.msgId
+        }
+        current.branches += StoredBranch(anchorMsgId = parentId, messages = currentTail.toList())
+        current.branches.removeAll {
+            it.anchorMsgId == parentId && it.messages.firstOrNull()?.msgId == target.id
+        }
+        // 用目标分支替换当前位置之后的整段
+        while (current.messages.size > position) current.messages.removeAt(current.messages.lastIndex)
+        current.messages.addAll(target.messages)
+        current.updatedAt = System.currentTimeMillis()
+        state = state.copy(editingIndex = null, editingAnswerIndex = null, editDraft = "")
+        restore(current)
+        persist()
     }
 
     /**
@@ -1552,6 +1629,8 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
                     thinking = newVersion.thinking,
                     elapsed = newVersion.elapsed,
                     status = newVersion.status,
+                    msgId = UUID.randomUUID().toString(),
+                    parentMsgId = current.messages.lastOrNull { it.role == "user" }?.msgId,
                     insertedAt = System.currentTimeMillis(),
                     searches = newVersion.searches,
                     openedLinks = newVersion.openedLinks,
@@ -1621,6 +1700,8 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
      *    否则用户在通话里说的话要等重启才能看到。
      */
     fun refreshFromStore() {
+        // 回前台时保留用户尚未发送的输入草稿（切出去复制文字再回来的常见场景）
+        val stayId = state.currentSessionId ?: current.id
         val latest = store.load()
         sessions.clear()
         sessions += latest
@@ -1636,19 +1717,26 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
         // M590：启动/回前台时，如果当前是一个**还没落盘的空会话**（新对话），不要跳回"最近更新的旧会话"。
         // 官方冷启动就是新对话；这里保持它，直到用户发出第一条消息（send() 会把它挂进 sessions 并落盘）。
         if (current.messages.isEmpty() && history.isEmpty() && latest.none { it.id == current.id }) {
-            restore(current)
+            restore(current, preserveInput = true)
             refreshSummaries()
             return
         }
         val mine = state.currentSessionId?.let { id -> latest.firstOrNull { it.id == id } }
         val newest = latest.maxByOrNull { it.updatedAt } ?: return
-        val target = if (mine == null || newest.updatedAt > mine.updatedAt) newest else mine
+        // 当前会话有未发送草稿时，不要因为"别的会话更新更晚"把用户切走（否则草稿会跟着丢）
+        val hasDraft = state.input.isNotBlank()
+        val target = when {
+            hasDraft && mine != null -> mine
+            mine == null || newest.updatedAt > mine.updatedAt -> newest
+            else -> mine
+        }
         current = target
-        restore(target)
+        // 只有仍停在同一个会话时才保留草稿；切到别的会话则清空
+        restore(target, preserveInput = target.id == stayId)
         refreshSummaries()
     }
 
-    private fun restore(session: StoredSession) {
+    private fun restore(session: StoredSession, preserveInput: Boolean = false) {
         history.clear()
         // M531：按官方 公开说明 的 isUsableReply 语义过滤历史 —— 失败/空的助手消息不进上下文，
         // 末尾没拿到回答的提问也丢掉（否则会和新提问连在一起发出去）。
@@ -1691,18 +1779,34 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
             search = session.search,
             currentSessionId = session.id,
             currentTitle = session.title,
-            input = "",
+            // 回前台刷新时保留用户尚未发送的草稿，避免切后台再回来输入被清空
+            input = if (preserveInput) state.input else "",
             error = null,
         )
         // M540：切会话后刷新上下文用量快照（窗口 / 已用 / 预设历史条数）
         refreshContextStats()
     }
 
+    /** 分叉点 [parentMsgId] 下所有兄弟分支的首节点 id（当前路径中的 [child] + 分支池里同锚点的），按创建顺序排序。 */
+    private fun siblingIds(parentMsgId: String?, child: StoredMessage): List<String> {
+        val entries = mutableListOf<Pair<String, Long>>()
+        entries += child.msgId to (child.insertedAt ?: Long.MAX_VALUE)
+        for (b in current.branches) {
+            if (b.anchorMsgId == parentMsgId && b.messages.isNotEmpty()) {
+                val first = b.messages.first()
+                entries += first.msgId to (first.insertedAt ?: Long.MAX_VALUE)
+            }
+        }
+        return entries.sortedWith(compareBy({ it.second }, { it.first })).map { it.first }
+    }
+
     private fun buildMessages(): List<ChatMessage> {
         val result = mutableListOf<ChatMessage>()
         var id = 0L
-        for (stored in current.messages) {
+        for ((index, stored) in current.messages.withIndex()) {
             if (stored.role == "user") {
+                val parentMsgId = current.messages.getOrNull(index - 1)?.msgId
+                val siblings = siblingIds(parentMsgId, stored)
                 result += ChatMessage(
                     messageId = id++,
                     parentId = null,
@@ -1716,6 +1820,8 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
                     hasPendingFragment = false,
                     fragments = listOf(RequestFragment(0, null, stored.text)),
                     attachments = stored.attachments,
+                    branchCount = siblings.size,
+                    branchIndex = siblings.indexOfFirst { it == stored.msgId }.coerceAtLeast(0),
                 )
             } else {
                 // M427：有多个版本时以选中的那一版为准

@@ -69,7 +69,7 @@ fun IntroScreen(onAccept: () -> Unit) {
         ) {
             Spacer(Modifier.height(48.dp))
             Text(
-                "欢迎使用 GG Chat",
+                "欢迎使用 IrminSeek",
                 fontSize = 26.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.textPrimary,

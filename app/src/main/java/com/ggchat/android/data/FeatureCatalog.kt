@@ -24,6 +24,7 @@ object FeatureCatalog {
 
     val entries: List<FeatureEntry> = listOf(
         FeatureEntry("对话（DeepSeek 官方 API）", FeatureStatus.FULL, "填自己的 API Key，默认走 api.deepseek.com 的 Anthropic 兼容接口"),
+        FeatureEntry("对话分支管理", FeatureStatus.FULL, "仿照官方网页端，实现了对话分支切换，修改输入后自动创建分支"),
         FeatureEntry("第三方接口", FeatureStatus.FULL, "高级功能：任意 OpenAI / Anthropic 兼容接口，快速/专家各绑一个模型"),
         FeatureEntry("思考过程", FeatureStatus.FULL, "深度思考开关；思考内容可展开/折叠"),
         FeatureEntry("智能搜索与来源", FeatureStatus.FULL, "搜索步骤、来源胶囊、正文角标；深度搜索/普通搜索会区分显示"),
@@ -33,7 +34,7 @@ object FeatureCatalog {
         FeatureEntry("代码高亮 / 表格", FeatureStatus.LIMITED, "GFM 表格的全屏查看暂未做（点击只提示）"),
         FeatureEntry("预设（身份/角色/思考模式）", FeatureStatus.FULL, "高级功能：身份提示词、日期提醒、开场白、采样参数，可按会话绑定"),
         FeatureEntry("会话级预设", FeatureStatus.FULL, "侧边栏长按会话 →「预设」"),
-        FeatureEntry("上下文管理", FeatureStatus.FULL, "高级功能：窗口 32k/64k/128k、自动压缩、手动「立即压缩」"),
+        FeatureEntry("上下文管理", FeatureStatus.FULL, "高级功能：窗口 32k/64k/128k/512k/1M、自动压缩、手动「立即压缩」"),
         FeatureEntry("MCP 工具（实验性）", FeatureStatus.LIMITED, "高级功能：可连 Streamable HTTP 的 MCP 服务器、列工具、在对话里调用；暂未完善——工具阶段无界面反馈、长任务可能中断"),
         FeatureEntry("上下文用量显示", FeatureStatus.FULL, "用量面板里显示窗口与已用百分比（任何模式都有）"),
         FeatureEntry("通知栏对话进度", FeatureStatus.FULL, "生成回答时在通知栏显示实时字数与用时，切到后台也能看；前台完成不打扰（设置 → 个性化可关）"),

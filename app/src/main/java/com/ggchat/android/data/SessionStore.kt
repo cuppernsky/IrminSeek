@@ -25,6 +25,10 @@ data class StoredCompaction(
 @Serializable
 data class StoredMessage(
     val role: String,
+    /** 稳定消息 id：对话分支用它定位分叉点（旧存档加载时自动补齐）。 */
+    val msgId: String = "",
+    /** 上一条消息的 msgId（形成消息树）；根消息为 null。 */
+    val parentMsgId: String? = null,
     val text: String = "",
     val thinking: String = "",
     val elapsed: Double? = null,
@@ -45,6 +49,18 @@ data class StoredMessage(
     val usage: StoredUsage? = null,
     /** M509：用量明细（参考版 面板的数据结构，本地按官方价目表算好并冻结）。 */
     val usageBreakdown: UsageBreakdown? = null,
+)
+
+/**
+ * 对话分支：从分叉点 [anchorMsgId] 之后开始的一段线性消息（含该分支的 user 消息及其后续）。
+ * 当前正在显示的分支始终保存在 [StoredSession.messages] 里；
+ * 其余被切走的历史分支放在 [StoredSession.branches] 里。
+ * anchorMsgId = null 表示从会话开头分叉。
+ */
+@Serializable
+data class StoredBranch(
+    val anchorMsgId: String? = null,
+    val messages: List<StoredMessage> = emptyList(),
 )
 
 /** 一条回答的某个版本（重新生成产生）。 */
@@ -149,6 +165,8 @@ data class StoredSession(
     /** M531：早期对话的压缩摘要（见 StoredCompaction）；null = 没压缩过。 */
     var compaction: StoredCompaction? = null,
     val messages: MutableList<StoredMessage> = mutableListOf(),
+    /** 非当前分支的历史分支池（当前分支始终在 messages 里）。 */
+    val branches: MutableList<StoredBranch> = mutableListOf(),
 )
 
 /**
@@ -172,7 +190,11 @@ class SessionStore(private val context: Context) {
         val parsed = runCatching {
             json.decodeFromString(ListSerializer(StoredSession.serializer()), text).toMutableList()
         }.getOrNull()
-        if (parsed != null) return parsed
+        if (parsed != null) {
+            // 分支功能：给旧存档补齐 msgId / parentMsgId / insertedAt，并落盘保证 id 稳定
+            if (migrateMessageIds(parsed)) runCatching { save(parsed) }
+            return parsed
+        }
         // 两份都解析失败：留证后返回空表，避免下一次 save 直接盖掉原始文件
         AtomicJsonFile.quarantine(file)
         return mutableListOf()
@@ -185,6 +207,36 @@ class SessionStore(private val context: Context) {
     fun save(sessions: List<StoredSession>) {
         val text = json.encodeToString(ListSerializer(StoredSession.serializer()), sessions)
         runCatching { AtomicJsonFile.write(file, text) }
+    }
+
+    /**
+     * 分支功能：旧存档里的消息没有 msgId/parentMsgId。按线性顺序补齐，形成单分支链；
+     * 同时给 user 消息补 insertedAt（分叉器用它排序）。
+     * @return true 表示有改动，需要回写。
+     */
+    private fun migrateMessageIds(sessions: MutableList<StoredSession>): Boolean {
+        var changed = false
+        for (session in sessions) {
+            var prev: String? = null
+            for (i in session.messages.indices) {
+                var m = session.messages[i]
+                if (m.msgId.isBlank()) {
+                    m = m.copy(msgId = UUID.randomUUID().toString())
+                    changed = true
+                }
+                if (m.role == "user" && m.insertedAt == null) {
+                    m = m.copy(insertedAt = i.toLong())
+                    changed = true
+                }
+                if (m.parentMsgId == null && prev != null) {
+                    m = m.copy(parentMsgId = prev)
+                    changed = true
+                }
+                prev = m.msgId
+                session.messages[i] = m
+            }
+        }
+        return changed
     }
 
     /**

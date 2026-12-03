@@ -39,7 +39,7 @@ fun ContextSettingsPage(onBack: () -> Unit, onToast: (String) -> Unit) {
     var autoCompact by remember { mutableStateOf(store.autoCompact) }
     val colors = LocalDsColors.current
 
-    val options = listOf(32_000, 64_000, 128_000)
+    val options = listOf(32_000, 64_000, 128_000, 512_000, 1_000_000)
 
     SettingsSubScaffold(title = "上下文管理", onBack = onBack) {
         // 注意：SettingsSubScaffold 内部已经是 verticalScroll 的 Column，
@@ -64,13 +64,13 @@ fun ContextSettingsPage(onBack: () -> Unit, onToast: (String) -> Unit) {
                             .clickable {
                                 window = option
                                 store.contextWindowTokens = option
-                                onToast("上下文窗口已设为 ${option / 1000}k")
+                                onToast("上下文窗口已设为 " + (if (option >= 1_000_000) "${option / 1_000_000}M" else "${option / 1000}k"))
                             }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            "${option / 1000}k tokens",
+                            (if (option >= 1_000_000) "${option / 1_000_000}M" else "${option / 1000}k") + " tokens",
                             fontSize = 15.sp,
                             color = colors.textPrimary,
                         )

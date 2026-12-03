@@ -66,7 +66,7 @@ fun AgreementPage(onBack: () -> Unit) {
                 AgreementSection(
                     colors = colors,
                     title = "一、关于本应用",
-                    body = "GG Chat 是一个**本地运行**的 DeepSeek API 客户端：界面与交互参考官方 App，" +
+                    body = "IrminSeek 是一个**本地运行**的 DeepSeek API 客户端：界面与交互参考官方 App，" +
                         "但**不是官方应用**，与深度求索公司没有隶属或合作关系；DeepSeek 名称与模型归深度求索公司所有。\n" +
                         "对话由你**自己填写的 API Key** 直连接口（默认 api.deepseek.com），本应用不提供任何中转服务器。",
                 )

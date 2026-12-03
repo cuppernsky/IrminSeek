@@ -446,7 +446,7 @@ private fun SettingsScreen() {
                         R.drawable.ic_globe_language_regular,
                         "上下文管理",
             vector = Icons.Outlined.UnfoldLess,
-                        value = "${com.ggchat.android.data.SettingsStore(context).contextWindowTokens / 1000}k",
+                        value = run { val w = com.ggchat.android.data.SettingsStore(context).contextWindowTokens; if (w >= 1_000_000) "${w / 1_000_000}M" else "${w / 1000}k" },
                     ) { page = "context" }
                 }
                 SettingItem(
@@ -545,7 +545,7 @@ private fun SettingsScreen() {
             // 那是别家公司的备案与主体信息，不能出现在我们的包里；我们自己也没有备案号，就不写。
             Spacer(Modifier.height(20.dp))
             Text(
-                text = "GG Chat ${com.ggchat.android.BuildConfig.VERSION_NAME}（开源 · AGPL-3.0）\n" +
+                text = "IrminSeek ${com.ggchat.android.BuildConfig.VERSION_NAME}（开源 · AGPL-3.0）\n" +
                     "本地运行，不收集数据；对话由你自己的 API Key 直连接口\n" +
                     "非官方客户端，与 DeepSeek 官方无隶属关系\n" +
                     "内容由 AI 生成，请仔细甄别，并合法使用",
