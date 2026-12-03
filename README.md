@@ -6,6 +6,13 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7f52ff)](https://github.com/ikunboy982688/ggchat)
 [![Build](https://img.shields.io/badge/build-Gradle%208.9-02303a)](https://github.com/ikunboy982688/ggchat)
 
+
+IrminSeek是一个基于https://github.com/ikunboy982688/ggchat 修改的DeepSeek聊天客户端，增加了对话分支功能。
+- 最新安装包：<https://github.com/cuppernsky/IrminSeek/releases/latest>
+
+
+以下为原版介绍
+
 **全网还原度最高的开源 DeepSeek 安卓客户端**（非官方）。
 
 Kotlin + Jetpack Compose 实现；对话走 DeepSeek 公开的 API，**需要你自己的 API Key**。
