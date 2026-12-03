@@ -1,4 +1,4 @@
-# GG Chat
+# IrminSeek
 
 [![Release](https://img.shields.io/github/v/release/ikunboy982688/ggchat?label=release&color=4d6bfe)](https://github.com/ikunboy982688/ggchat/releases/latest)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
