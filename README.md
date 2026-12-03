@@ -11,7 +11,7 @@ IrminSeek是一个基于https://github.com/ikunboy982688/ggchat 修改的DeepSee
 - 最新安装包：<https://github.com/cuppernsky/IrminSeek/releases/latest>
 
 
-以下为原版介绍
+以下为ggchat原版介绍
 
 **全网还原度最高的开源 DeepSeek 安卓客户端**（非官方）。
 
