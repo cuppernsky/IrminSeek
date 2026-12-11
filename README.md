@@ -1,7 +1,7 @@
-#Irminseek
+## Irminseek
 基于GG Chat二次开发的DeepSeek安卓客户端，增加了对话分支管理功能，并做了一系列改动：
 
-## 6. 已完成改动清单（按主题）
+## 已完成改动清单（按主题）
 ### A. 对话分支（核心）
 - `ui/chat/ChatViewModel.kt`
   - `send()` 编辑分支：旧段存入 `current.branches`，不再删除后续。
