@@ -53,10 +53,6 @@
 - `data/SupportLinks.kt`：`UPDATE_URL`、镜像、`REPO_URL` 全部指向 `cuppernsky/IrminSeek`。
 - `ui/settings/HelpFaqPage.kt`：标题改「本应用基于以下应用开发」，卡片显示「原应用：ikunboy982688/ggchat」「修改者：cuppernsky/IrminSeek」，移除邮箱/GitHub/爱发电行。
 
-### K. 测试
-- `app/src/test/.../SessionSerializationTest.kt`：新增分支/版本字段序列化用例。
-- 注意坑：`StoredSession.updatedAt` 默认是动态 `System.currentTimeMillis()`，`encodeDefaults=false` 时构造未显式赋值会导致 round-trip 失败；测试里要显式给 `updatedAt = 1L`。
-
 ### L. 重新生成 / 重新编辑提问保留原图片（1.0.3.0011）
 - `ChatViewModel.regenerate()`：重新生成时把本轮 user 的 `attachments` 一并重发（`stream(AttachmentPrompt.build(text, atts), atts)`），图片不再丢失；并允许「纯图片/无文字」提问也能重新生成（原判断 `text.isBlank()` 直接 return 会卡住）。
 - `ChatViewModel.editFrom()`：进入编辑历史提问时把原提问的 `attachments` 载入输入框（图片可在输入框里手动删除）；取消编辑（`cancelEdit`）恢复进入前状态。为此 `ChatUiState` 新增 `editDraftAttachments` 暂存编辑前附件。
@@ -73,23 +69,10 @@
 - `ui/chat/MessageList.kt`：去掉列表级 `selectionTick`（原每次点击都 +1，导致整个 LazyColumn 每条可见消息重组）。改为 `MutableSharedFlow<Unit>` 共享通道 `dismissSelection`；`MessageItem`/`AssistantMessage` 参数由 `dismissTick: Int` 改为 `dismissFlow`，`LaunchedEffect(dismissFlow){ collect { 清 selectedBlock } }`。点击只通知「有选中」的消息，不再全列表重组。
 - 说明：性能部分为静态分析 + 结构性优化。
 
-### O. 真机实测：卡顿主因是 debug 包 + 弱设备；改用 release（1.0.3.0014）
-- 设备：酷比魔方 iPlay8T（armeabi-v7a / 3GB RAM / Android 10 / 800×1280），`adb` 可调试（需在平板点授权）。
-- 实测（`dumpsys gfxinfo`）：debug 包冷启动 **14.9s**、一次跳过 402 帧；滑动 Janky 62~80%，中位帧 23~31ms、90th 117~200ms、95th 200ms。静置 4s 渲染 **0 帧**（无常驻动画/空转），说明卡纯来自「滚动时组合/绘制长消息」+ debug 未优化。
-- 同一份代码出 release（R8 开）后：冷启动 **1.9s**；滑动中位帧 **17ms**、90th **28ms**、95th **42ms**（极差帧基本消失）；无崩溃、会话数据正常恢复（R8 的 kotlinx.serialization keep 规则有效）。
-- 结论：这台弱机上「对话变长卡、复制后卡几秒」主要是 **debug 构建**（无 R8、JIT/校验开销、debug 含 `ui-tooling`）导致；日常使用请装 **release** 包。
-- release 本地签名：见第 6 节 P（1.0.3.0015 起改用 `app/sign/keystore.properties` + `app/sign/apkkey.keystore`；此前的临时根 `keystore.properties` 已删除）。
-- 产物：`app\build\outputs\apk\release\app-release.apk`（1.0.3.0014）。
-- 可继续优化（release 仍有 ~61% 帧 >16ms）：合并 `ProseLines` 连续普通行减少 Text 节点、`buildMessages()` 复用等；结合 Profiler 再定。
-
 ### P. 三个 bug 修复 + 签名迁移到 app/sign 正式 keystore（1.0.3.0015）
 - 修复1「图片无法点开」：`ui/chat/MessageList.kt` MessageImage 增加点击 → 全屏黑底预览（`androidx.compose.ui.window.Dialog`；缩略图 480px，预览按 `IMAGE_PREVIEW_PX=1600` 二次解码，点击任意处关闭）。
 - 修复2「导出不显示位置」：`ui/settings/SettingsActivity.kt` runHistoryExport 改为 Android 10+ 通过 MediaStore 写入公共「下载(Download)」目录（`RELATIVE_PATH=DIRECTORY_DOWNLOADS`，无需存储权限），提示改为「已导出到「下载(Download)/deepseek_data-日期.zip」（…）」；<29 仍写 cache 但提示里给出绝对路径。仍保留系统分享面板。
 - 修复3「重新生成错位」：`ChatViewModel.regenerate(messageId: Long? = null)` 支持指定消息（`ChatMessage.messageId` 即列表位置下标）。对中间回答重新生成时：把它之后的对话存进该回答「当前版本的版本尾」(versionTails) → 截断到该回答 → `stream` 生成 → 作为新版本追加回原位置；切回旧版本时后续仍在。`MessageList.onRegenerate` 类型改为 `(ChatMessage)->Unit`，`ChatScreen` 传 `{ m -> vm.regenerate(m.messageId) }`，长按菜单「重新生成」即作用于被长按那条。
-- 签名迁移：`app/build.gradle.kts` signingConfigs.release 改为优先读 `app/sign/keystore.properties`（`app/sign/apkkey.keystore`，alias key1），storeFile 相对 properties 所在目录解析；release buildType 的签名启用条件改为「app/sign 或根 keystore.properties 任一存在」。根临时 keystore.properties 已删除。
-- 迁移提示：从旧的 debugLocal 签名切到新 keystore，**Android 要求先卸载再安装**（签名不同不能覆盖），会清空该平板本地会话与 API Key（一次性）。
-- 产物：`app\build\outputs\apk\release\app-release.apk`（1.0.3.0015，签名 SHA-256 `5E:84:AA:41:44:2A:F2:E0:C9:E4:98:65:33:48:19:F6:8F:65:F6:72:4E:CD:3D:4B:18:4E:EA:76:9A:1B:33:81`）。
-- 验证：debug 1.0.3.0015 已覆盖安装到 iPlay8T（同 debugLocal 签名，数据保留），启动正常、会话恢复、2/2 版本切换可见；release R8 混淆下启动/加载正常。
 
 ### Q. 备份还原后「API Key / 第三方接口」不生效（1.0.3.0016 → 1.0.3.0017）
 - 现象：勾选「API 供应商与密钥 / 平台登录」导出 `.ggbak`，重装后「从备份还原」提示成功，但 API（第三方接口的 Key）没回来，仍需重输。
@@ -101,8 +84,6 @@
   新增私有 `prefStringValue()`（从 prefs XML 取 `<string name=..>` 并反转义）+ `applyPrefStrings()`（写回对应 SharedPreferences）。
 - 产物：`app\build\outputs\apk\release\app-release.apk`（1.0.3.0017，app/sign 签名）。
 - 验证：release 1.0.3.0017 已 `install -r` 覆盖到 iPlay8T（同新 keystore 签名，数据保留），启动正常、无崩溃。
-- 操作提示：更新到 0017 后，**重新执行一次「从备份还原」**（选同一 `.ggbak`）即可把第三方接口 Key 立即恢复，无需重启/重输。
-- 说明：其余设置/预设类仍走「写 XML + 重启生效」；如需全部即时生效可再扩展逐项写回。
 
 ### R. 生成中断/失败丢回答 + 底部导航栏遮挡 + 长按误触发（1.0.3.0018 → 0019）
 #### R1. 回答空白 / 重新生成后旧回答丢失（问题1）
@@ -128,9 +109,6 @@
 - 0018 初版修复改用 `withTimeout(...) + catch (TimeoutCancellationException)`，**导致正常长按完全失效**：在 `pointerInput` 里用 `withTimeout` 包裹 `awaitPointerEvent`，超时会取消指针事件作用域（Compose 对指针协程取消有特殊处理），长按永远弹不出来。
 - 0019 修复（`MessageList.kt`）：回退到 0017 可用的 `withTimeoutOrNull(longPressTimeoutMillis)` 结构（超时返回 null），仅把位移判定从单帧改成**累计** `(change.position - down.position).getDistance() > viewConfiguration.touchSlop`。
 - 验证说明：`adb input` 注入的长按连用户气泡（combinedClickable）都不会弹菜单，说明注入本身不支持长按，自动化无法验证；只能靠真手指复测。**不要在 pointerInput 中用 withTimeout 包裹 awaitPointerEvent**。
-
-#### R4. debug 签名修正
-- `app/build.gradle.kts`：debug 的「也用正式签名」条件原来只检查根目录 `keystore.properties`，而正式密钥已迁到 `app/sign/keystore.properties`；导致 debug 包仍用 debugLocal 签名，无法覆盖已装 release。现在两处任一存在即用 release 签名（与 M676 注释意图一致）。
 
 #### S. 长对话浮动滚动条（1.0.3.0020）
 - 需求：100 回合长对话没有滚动条很难受，希望有可手动拉的滚动条，平时隐藏、上下滑动时出现。
