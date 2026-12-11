@@ -49,7 +49,7 @@
 ### J. 品牌 / 包名 / 图标 / 链接
 - `app/build.gradle.kts`：`applicationId = com.github.cuppernsky.irminseek`。
 - `res/values/strings.xml`：`app_name = IrminSeek`；`OnboardingScreen/IntroScreen/SettingsActivity/SettingsDetailPages` 品牌文案改为 IrminSeek。
-- 图标：用 `D:\AI_Works\Huawei\DIR001\icons\IrminSeek-108.png` 生成 `mipmap-*dpi/ic_launcher.png` 与 `ic_launcher_round.png`（round 做圆形裁剪），并删除 `mipmap-anydpi-v26/ic_launcher*.xml`（否则 API26+ 仍显示旧矢量 logo）。
+- `图标：替换应用图标。图标中字母r的绿色取自某只可爱的小草神的瞳孔。
 - `data/SupportLinks.kt`：`UPDATE_URL`、镜像、`REPO_URL` 全部指向 `cuppernsky/IrminSeek`。
 - `ui/settings/HelpFaqPage.kt`：标题改「本应用基于以下应用开发」，卡片显示「原应用：ikunboy982688/ggchat」「修改者：cuppernsky/IrminSeek」，移除邮箱/GitHub/爱发电行。
 
