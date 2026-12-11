@@ -1,4 +1,5 @@
 ## Irminseek
+下载地址：[https://github.com/cuppernsky/IrminSeek/releases/tag/v1.0.3.0022beta](https://github.com/cuppernsky/IrminSeek/releases/latest)
 基于GG Chat二次开发的DeepSeek安卓客户端，增加了对话分支管理功能，并做了一系列改动：
 
 ## 已完成改动清单（按主题）
@@ -153,7 +154,7 @@
 - 键盘避让（0021）：底部 inset 只用 `WindowInsets.systemBars.only(Bottom).union(WindowInsets.ime)`；**禁止**再叠加 `navigationBarsPadding()` + `imePadding()`（会消费冲突，输入框被键盘盖住）。
 - 生成中滚动跟随（0022）：`followBottom` 由「按下即暂停 + 拖动即暂停 + 到底恢复」控制；以后改流式渲染（chunk 频率/LaunchedEffect key）时不要破坏这套暂停逻辑，否则又会每来一段字把用户拽回底部。
 
-
+## 以上改动主要由DeepSeek V4.1-flash许愿式编程实现
 
 
 # 以下为GG Chat原版介绍
