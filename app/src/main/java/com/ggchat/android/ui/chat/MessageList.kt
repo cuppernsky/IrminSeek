@@ -22,10 +22,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.flow.MutableSharedFlow
+
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -137,7 +144,7 @@ import kotlin.math.sin
 @Composable
 fun MessageList(
     state: ChatUiState,
-    onRegenerate: () -> Unit,
+    onRegenerate: (ChatMessage) -> Unit,
     onCopy: (ChatMessage) -> Unit,
     onReadAloud: (String) -> Unit,
     onStopSpeak: () -> Unit,
@@ -190,24 +197,19 @@ fun MessageList(
     var followBottom by remember(listState) { mutableStateOf(true) }
     val dragging by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(listState) {
-        var wasDragging = false
-        androidx.compose.runtime.snapshotFlow { dragging to listState.isScrollInProgress }
-            .collect { (isDrag, scrolling) ->
-                if (isDrag) {
-                    wasDragging = true
-                    // 拖动过程中只要贴到底就立刻恢复跟随
-                    if (!listState.canScrollForward) followBottom = true
-                } else if (!scrolling) {
-                    if (!listState.canScrollForward) {
-                        // 停在全底 → 恢复跟随（自己拖回来 / 点「转至底部」/ 程序跟随都算）
-                        followBottom = true
-                    } else if (wasDragging) {
-                        // 手指抬起 + 惯性也停了，却还能往下滚 = 用户停在中间，不要再抢
-                        followBottom = false
-                    }
-                    wasDragging = false
-                }
+        androidx.compose.runtime.snapshotFlow {
+            Triple(dragging, listState.isScrollInProgress, listState.canScrollForward)
+        }.collect { (isDrag, scrolling, canForward) ->
+            if (isDrag) {
+                // 手指一开始拖动就暂停跟随：不能等惯性结束，否则生成中的新字会在这段时间
+                // 把用户正在看的内容一遍遍拽回底部（用户反馈的核心问题）。
+                followBottom = !canForward
+            } else if (!scrolling) {
+                // 惯性也停了：停在全底 → 恢复跟随（自己拖回来 / 点「转至底部」都算）；
+                // 停在中间 → 保持暂停，直到用户自己滚到底。
+                if (!canForward) followBottom = true
             }
+        }
     }
     // 自己发消息 = 明确要回到最新（不受上面的"翻上去了"影响）
     LaunchedEffect(state.messages.count { it.role == Role.USER }) {
@@ -223,16 +225,26 @@ fun MessageList(
         listState.scrollToItem(total)
     }
 
-    // M462：整段选中后点「别的地方」要能取消（官方行为）。列表里任意一次点击都发一次 tick，
-    // 每条消息各自监听 tick 清掉自己的选中态；点消息本身时由 AssistantMessage 的 onTap 直接清。
-    var selectionTick by remember { mutableStateOf(0) }
+    // M462：整段选中后点「别的地方」要能取消（官方行为）。用共享通道通知各消息，
+    // 而不是让一个 selectionTick 变化 —— 后者会让整个 LazyColumn 每条可见消息都重组，长对话点击/复制后卡顿。
+    val dismissSelection = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 8) }
 
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { selectionTick++ })
+                detectTapGestures(
+                    onPress = {
+                        // 用户按住消息（阅读 / 长按选择文本）时先暂停「自动跟到回复末尾」，
+                        // 否则生成中的新字会把用户正在看的内容一遍遍拽走（官方：触摸即暂停）。
+                        followBottom = false
+                        tryAwaitRelease()
+                        // 松手时若本来就在底部则恢复跟随；停在中间就保持暂停，直到用户自己滚到底。
+                        if (!listState.canScrollForward) followBottom = true
+                    },
+                    onTap = { dismissSelection.tryEmit(Unit) },
+                )
             },
         contentPadding = PaddingValues(
             start = DsSize.messageListPaddingH,
@@ -273,7 +285,7 @@ fun MessageList(
                     MessageItem(
                         message = message,
                         isLast = index == state.messages.lastIndex && state.streaming == null,
-                        onRegenerate = onRegenerate,
+                        onRegenerate = { onRegenerate(message) },
                         onCopy = { onCopy(message) },
                         onReadAloud = onReadAloud,
                         speaking = state.speaking && message.messageId == state.speakingMessageId,
@@ -291,8 +303,8 @@ onSwitchVersion = onSwitchVersion,
                         waitStatus = state.messages.getOrNull(index - 1)
                             ?.takeIf { it.role == Role.USER }
                             ?.attachments?.let { waitStatusFor(it) } ?: MessageStatus.Dots,
-                        dismissTick = selectionTick,
-                        onDismissSelection = { selectionTick++ },
+                        dismissFlow = dismissSelection,
+                        onDismissSelection = { dismissSelection.tryEmit(Unit) },
                         // M536：压缩状态只挂在真正的会话列表上（分享态是多选，不需要）
                         compaction = compaction,
                         onCompactNow = onCompactNow,
@@ -322,7 +334,7 @@ onSwitchVersion = onSwitchVersion,
                     )
                 }
                 MessageItem(
-                    shown, false, onRegenerate, {}, {}, false, false, {}, {},
+                    shown, false, {}, {}, {}, false, false, {}, {},
                     waitStatus = waitStatus,
                 )
             }
@@ -353,8 +365,8 @@ private fun MessageItem(
     canContinue: Boolean = false,
     /** M458：等待态（附件决定），默认三点 */
     waitStatus: MessageStatus = MessageStatus.Dots,
-    /** M462：任意外部点击都会 +1，消息自己监听它来取消「整段选中」 */
-    dismissTick: Int = 0,
+    /** M462：外部点击/取消选中时通过该通道通知，消息自己监听来取消「整段选中」（不触发全列表重组） */
+    dismissFlow: kotlinx.coroutines.flow.MutableSharedFlow<Unit>? = null,
     onDismissSelection: () -> Unit = {},
     /** M536：上下文压缩状态（用量面板） */
     compaction: UsageCompaction = UsageCompaction(),
@@ -375,7 +387,7 @@ private fun MessageItem(
             canContinue = canContinue,
             onEditAnswer = onEditAnswer,
             waitStatus = waitStatus,
-            dismissTick = dismissTick,
+            dismissFlow = dismissFlow,
             onDismissSelection = onDismissSelection,
             compaction = compaction,
             onCompactNow = onCompactNow,
@@ -611,8 +623,8 @@ private fun AssistantMessage(
     /* M458：等待态三选一（Dots / ReadingFiles / ParsingImages），由这一轮用户消息的附件决定 */
     waitStatus: MessageStatus = MessageStatus.Dots,
     onEditAnswer: () -> Unit = {},
-    /** M462：外部点击取消整段选中 */
-    dismissTick: Int = 0,
+    /** M462：外部点击取消整段选中（走共享通道，避免每次点击都让整列表重组） */
+    dismissFlow: kotlinx.coroutines.flow.MutableSharedFlow<Unit>? = null,
     onDismissSelection: () -> Unit = {},
     /** M536：用量面板里的上下文压缩状态与入口 */
     compaction: UsageCompaction = UsageCompaction(),
@@ -655,9 +667,9 @@ private fun AssistantMessage(
         selectedBlock = text
         selectedBlockTop = topInRoot - boxOriginInRoot.y
     }
-    // M462：列表里任何一次点击都会让 dismissTick +1 → 取消整段选中（官方：点别的地方就取消）
-    LaunchedEffect(dismissTick) {
-        if (dismissTick > 0 && selectedBlock != null) selectedBlock = null
+    // M462：列表任意位置点击通过共享通道通知 → 取消整段选中（官方：点别的地方就取消）
+    LaunchedEffect(dismissFlow) {
+        dismissFlow?.collect { if (selectedBlock != null) selectedBlock = null }
     }
     // M436：双击选词 —— 先切到选择态，再给这个位置补一次「合成长按」，让 Compose 选中那个词
     var pendingSelectAt by remember { mutableStateOf<Offset?>(null) }
@@ -795,6 +807,36 @@ private fun AssistantMessage(
                 modifier = Modifier
                     // 只记录按下位置，供菜单定位使用
                     .onGloballyPositioned { boxOriginInRoot = it.positionInRoot() }
+                    // 长按检测：放在 Initial pass，在正文每一行的 detectTapGestures 消费 down 之前先观察，
+                    // 这样整条消息任意位置长按都能弹菜单（原来只有落在无子手势的间隙才触发，命中区很飘）。
+                    .pointerInput(selectable, shareMode) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            var pos = down.position
+                            val start = down.position
+                            // 在长按阈值内：抬起、或**累计**位移超过 slop（明显上下滑动）都不算长按。
+                            // 之前只看单帧位移，慢速滑动时每帧位移很小 → 阈值到了仍弹菜单（用户反馈过于灵敏）。
+                            // 注意：这里必须用 withTimeoutOrNull（0017 的可用路径）。用 withTimeout 包裹
+                            // awaitPointerEvent 会在超时时取消指针事件作用域，导致正常长按完全失效。
+                            val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    pos = change.position
+                                    if (!change.pressed) break
+                                    if ((change.position - start).getDistance() > viewConfiguration.touchSlop) break
+                                }
+                                true
+                            }
+                            // 超时（仍按住且没明显滑动）→ 长按
+                            if (ended == null && !selectable && !shareMode) {
+                                pressLocalX = pos.x
+                                pressLocalY = pos.y
+                                menuOpen = true
+                            }
+                        }
+                    }
+                    // 单击 / 双击照旧（Main pass）。长按已由上一条 Initial pass 处理，这里不再重复。
                     .pointerInput(selectable, shareMode) {
                         detectTapGestures(
                             onPress = { offset ->
@@ -812,13 +854,6 @@ private fun AssistantMessage(
                             },
                             onDoubleTap = {
                                 // M437：段落级双击由每一段自己处理（ProseLines），这里不做事
-                            },
-                            onLongPress = { offset ->
-                                if (!selectable && !shareMode) {
-                                    pressLocalX = offset.x
-                                    pressLocalY = offset.y
-                                    menuOpen = true
-                                }
                             },
                         )
                     },
@@ -889,6 +924,22 @@ private fun AssistantMessage(
                     onShowUsage = { showUsage = true },
                     showUsage = message.usageBreakdown != null,
                 )
+            }
+
+            // 非最后一条回答但存在多个重新生成版本时，也提供 < n/m > 切换入口，
+            // 否则继续对话后，旧回答的其它版本就「看不到」，像是回复丢了（数据其实还在 versions 里）。
+            if (!isLast && message.versionCount > 1 && !shareMode) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(start = 2.0.dp),
+                ) {
+                    VersionSwitcher(
+                        count = message.versionCount,
+                        index = message.versionIndex,
+                        onSelect = { onSwitchVersion(message.messageId, it) },
+                    )
+                }
             }
 
             // M505：官方「继续生成」—— 最后一条回答且"被截断/被停止"时，动作行下方再给一个描边小按钮
@@ -1900,22 +1951,16 @@ private fun hostOf(url: String): String = runCatching {
 @Composable
 private fun MessageImage(attachment: Attachment) {
     val context = LocalContext.current
+    // 缩略图用 ~480px（省内存）；点开全屏预览时再按较大尺寸解码。
     var bitmap by remember(attachment.uri) { mutableStateOf<Bitmap?>(null) }
+    var preview by remember { mutableStateOf(false) }
+    var previewBitmap by remember(attachment.uri) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(attachment.uri) {
-        bitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                // M421：导出包里的原图可能是 3–4MB 的手机照片，直接解码会吃掉几十 MB 内存
-                // （而且只有 120dp 的显示区域），统一按 ~480px 降采样。
-                val uri = Uri.parse(attachment.uri)
-                if (uri.scheme == "file") {
-                    decodeSampledFile(uri.path!!)
-                } else {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val bytes = stream.readBytes()
-                        decodeSampledBytes(bytes)
-                    }
-                }
-            }.getOrNull()
+        bitmap = withContext(Dispatchers.IO) { decodeAttachment(context, attachment.uri, IMAGE_TARGET_PX) }
+    }
+    LaunchedEffect(preview) {
+        if (preview && previewBitmap == null) {
+            previewBitmap = withContext(Dispatchers.IO) { decodeAttachment(context, attachment.uri, IMAGE_PREVIEW_PX) }
         }
     }
     val bmp = bitmap
@@ -1927,7 +1972,8 @@ private fun MessageImage(attachment: Attachment) {
             modifier = Modifier
                 .padding(bottom = 6.dp)
                 .size(120.dp)
-                .clip(RoundedCornerShape(12.dp)),
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { preview = true },
         )
     } else {
         // 解不出来（文件丢了/格式不支持）时退回原来的占位块，至少不破坏布局
@@ -1937,30 +1983,67 @@ private fun MessageImage(attachment: Attachment) {
             modifier = Modifier.padding(bottom = 6.dp).size(96.dp),
         ) {}
     }
+    // 点开图片 → 全屏黑底查看（点击任意处关闭）。官方 App / 网页版都有此能力。
+    if (preview) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { preview = false }) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clickable { preview = false },
+                contentAlignment = Alignment.Center,
+            ) {
+                val shown = previewBitmap ?: bmp
+                if (shown != null) {
+                    Image(
+                        bitmap = shown.asImageBitmap(),
+                        contentDescription = attachment.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+    }
 }
 
+/** 按目标像素解码附件（file:// 直接读文件，其它走 contentResolver）。 */
+private fun decodeAttachment(context: android.content.Context, uriStr: String, targetPx: Int): Bitmap? =
+    runCatching {
+        val uri = Uri.parse(uriStr)
+        if (uri.scheme == "file") {
+            decodeSampledFile(uri.path!!, targetPx)
+        } else {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                decodeSampledBytes(stream.readBytes(), targetPx)
+            }
+        }
+    }.getOrNull()
+
 private const val IMAGE_TARGET_PX = 480
+/** 全屏预览用的解码目标（800 宽屏足够清晰，又不至于在这台 3G 内存机上 OOM）。 */
+private const val IMAGE_PREVIEW_PX = 1600
 
 /** 只读边界算 inSampleSize，避免把整张原图读进内存。 */
-private fun decodeSampledFile(path: String): Bitmap? {
+private fun decodeSampledFile(path: String, targetPx: Int = IMAGE_TARGET_PX): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
-    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSizeFor(bounds) }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSizeFor(bounds, targetPx) }
     return BitmapFactory.decodeFile(path, opts)
 }
 
-private fun decodeSampledBytes(bytes: ByteArray): Bitmap? {
+private fun decodeSampledBytes(bytes: ByteArray, targetPx: Int = IMAGE_TARGET_PX): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSizeFor(bounds) }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSizeFor(bounds, targetPx) }
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
 }
 
-private fun sampleSizeFor(bounds: BitmapFactory.Options): Int {
+private fun sampleSizeFor(bounds: BitmapFactory.Options, targetPx: Int = IMAGE_TARGET_PX): Int {
     var sample = 1
     var w = bounds.outWidth
     var h = bounds.outHeight
-    while (w / (sample * 2) >= IMAGE_TARGET_PX && h / (sample * 2) >= IMAGE_TARGET_PX) sample *= 2
+    while (w / (sample * 2) >= targetPx && h / (sample * 2) >= targetPx) sample *= 2
     return sample
 }
 

@@ -52,6 +52,22 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("last_greeting_date", "") ?: ""
         set(v) = prefs.edit().putString("last_greeting_date", v).apply()
 
+    /** 上次打开（正在查看）的会话 id：切后台 / Activity 重建后恢复原对话用。 */
+    var lastSessionId: String?
+        get() = prefs.getString("last_session_id", null)?.takeIf { it.isNotBlank() }
+        set(v) {
+            if (v.isNullOrBlank()) prefs.edit().remove("last_session_id").apply()
+            else prefs.edit().putString("last_session_id", v).apply()
+        }
+
+    /** 某个会话未发送的输入草稿（切后台 / 重建后恢复输入框）。 */
+    fun draftOf(sessionId: String): String = prefs.getString("draft_$sessionId", "") ?: ""
+
+    fun saveDraft(sessionId: String, text: String) {
+        if (text.isBlank()) prefs.edit().remove("draft_$sessionId").apply()
+        else prefs.edit().putString("draft_$sessionId", text).apply()
+    }
+
     /** M532：上下文窗口（tokens）。公开 API 的窗口查不到 → 用户可调，默认 64000。 */
     var contextWindowTokens: Int
         get() = prefs.getInt("context_window_tokens", 64_000)

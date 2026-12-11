@@ -386,10 +386,11 @@ class AnthropicMessagesBackend(
 internal fun buildMessagesBody(request: ChatRequest, preset: TonePreset): JsonObject = buildJsonObject {
     put("model", request.model)
     val systemText = buildString {
-        // M519：请求里显式给了 system（第三方通道统一组装预设）就优先用它
-        append(request.system?.takeIf { it.isNotBlank() } ?: preset.systemPrompt.ifBlank { OfficialTone.SYSTEM_PROMPT })
+        // M519：请求里显式给了 system（第三方通道统一组装预设）就优先用它；
+        // 预设留空时不再回落到官方身份句，保证与「预览实际发送内容」一致
+        append(request.system?.takeIf { it.isNotBlank() } ?: preset.systemPrompt)
         if (request.system.isNullOrBlank() && preset.extra.isNotBlank()) {
-            append("\n\n")
+            if (isNotEmpty()) append("\n\n")
             append(preset.extra)
         }
     }

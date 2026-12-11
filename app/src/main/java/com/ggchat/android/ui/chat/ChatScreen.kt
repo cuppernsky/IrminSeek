@@ -26,7 +26,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.WindowInsets
@@ -498,9 +502,16 @@ fun ChatScreen(vm: ChatViewModel = viewModel()) {
                 .then(
                     if (immersive) Modifier.padding(top = statusBarHeightDp.dp) else Modifier.statusBarsPadding(),
                 )
+                // 底部让出「系统导航栏 / 输入法」中较高的那一个：键盘弹起时避让键盘、收起时避让三大金刚键。
+                // 不能把 navigationBarsPadding() 和 imePadding() 分开叠加：两者都会消费底部 inset，
+                // 实测键盘弹起后 imePadding 会被吃掉，输入框仍被键盘盖住。
+                .windowInsetsPadding(
+                    WindowInsets.systemBars
+                        .only(WindowInsetsSides.Bottom)
+                        .union(WindowInsets.ime),
+                )
                 // M286：官方底部这块不是按「导航栏 inset」留白，而是固定 12dp（附件面板底距窗口 12dp 的
                 // 旧实测也是这个值）；原来套 navigationBarsPadding(48px) 会把免责行挤成 36px 高、文字被裁。
-                .imePadding()
                 .padding(bottom = if (imeVisible) 0.dp else 12.dp)
                 .pointerInput(drawerState.currentValue) {
                     // 官方：抽屉打开后点右侧内容区任意位置关闭；用 Initial 抢在 FAB/列表之前
@@ -587,6 +598,7 @@ fun ChatScreen(vm: ChatViewModel = viewModel()) {
                         )
                     },
                     onNewChat = vm::newChat,
+                    mode = state.mode,
                 )
             }
 
@@ -685,7 +697,7 @@ fun ChatScreen(vm: ChatViewModel = viewModel()) {
                         MessageList(
                         state = state,
                         streamingText = { vm.streamingText },   // M622：局部 state，只有流式气泡读
-                        onRegenerate = vm::regenerate,
+                        onRegenerate = { m -> vm.regenerate(m.messageId) },
                         onCopy = { message -> clipboard.setText(AnnotatedString(vm.copyTextOf(message))) },
                         onReadAloud = vm::readAloud,
                         onStopSpeak = vm::stopSpeaking,
@@ -725,6 +737,15 @@ fun ChatScreen(vm: ChatViewModel = viewModel()) {
                         onCompactNow = vm::compactNow,
                         onShowCompactionSummary = { showCompactionSummary = true },
                     )
+                        // 长对话浮动滚动条：平时隐藏，上下滑动时出现，可手动拖动定位
+                        ChatScrollbar(
+                            listState = messageListState,
+                            thumbColor = colors.textSecondary.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .padding(end = 2.dp, top = 4.dp, bottom = 10.dp),
+                        )
                     }
                     // M126：官方「回到底部」浮钮（desc=转至底部，34dp 圆钮，深色实测 #292929/#3C3C3D）
                     val canScroll by remember {
@@ -1049,8 +1070,9 @@ fun ChatScreen(vm: ChatViewModel = viewModel()) {
                     onBack = { searchOpen = false },
                     onOpen = { target ->
                         searchOpen = false
-                        searchTarget = target
-                        vm.openSession(target.sessionId)
+                        // 打开会话 → 必要时切到命中所在分支/版本 → 返回命中在原消息列表中的下标用于滚动定位
+                        val idx = vm.openSearchTarget(target)
+                        searchTarget = target.copy(messageIndex = idx, matchIndices = emptyList())
                     },
                 )
             }
@@ -1112,14 +1134,7 @@ private fun HomeEmptyState(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Image(
-                painter = painterResource(R.drawable.chat_welcome_logo),
-                contentDescription = null,
-                modifier = Modifier.size(DsSize.welcomeLogo),
-                // color-usage.tsv: primary @ （鲸鱼用 palette primary，不是 accent.b）
-                colorFilter = ColorFilter.tint(colors.brandPrimary),
-            )
-            Spacer(Modifier.width(DsSize.welcomeLogoGap))
+
             Text(
                 // M434：官方老用户进新对话是「欢迎回来，想从哪里开始？」；没有任何历史时才用「使用X模式开始对话」
                 // M527：官方 2.10 的空态问候是「<时段>好，我能帮什么忙吗？」（实测 17:22 →「下午好，我能帮什么忙吗？」）。

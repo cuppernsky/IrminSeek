@@ -995,30 +995,55 @@ private fun runHistoryExport(
     Thread {
         val outcome = runCatching {
             val sessions = com.ggchat.android.data.SessionStore(context).load()
-            val dir = java.io.File(context.cacheDir, "export").apply { mkdirs() }
             val stamp = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-            val file = java.io.File(dir, "deepseek_data-$stamp.zip")
-            val counts = file.outputStream().use { out ->
-                com.ggchat.android.data.HistoryExporter.write(sessions, out) { uri ->
-                    runCatching {
-                        if (uri.startsWith("file:")) {
-                            java.io.File(java.net.URI(uri)).readBytes()
-                        } else {
-                            context.contentResolver.openInputStream(android.net.Uri.parse(uri))?.use { it.readBytes() }
-                        }
-                    }.getOrNull()
-                }
+            val displayName = "deepseek_data-$stamp.zip"
+            val blob = com.ggchat.android.data.HistoryExporter.BlobLoader { uri ->
+                runCatching {
+                    if (uri.startsWith("file:")) {
+                        java.io.File(java.net.URI(uri)).readBytes()
+                    } else {
+                        context.contentResolver.openInputStream(android.net.Uri.parse(uri))?.use { it.readBytes() }
+                    }
+                }.getOrNull()
             }
-            Triple(counts, file, sessions.size)
+            val resolver = context.contentResolver
+            var shareUri: android.net.Uri? = null
+            val location: String
+            val counts: com.ggchat.android.data.HistoryExporter.Counts
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                // Android 10+：写到公共「下载」目录（无需存储权限，文件管理器能直接找到），提示里给出位置
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: error("无法创建导出文件")
+                counts = resolver.openOutputStream(uri)?.use { out ->
+                    com.ggchat.android.data.HistoryExporter.write(sessions, out, blob)
+                } ?: error("无法写入导出文件")
+                values.clear()
+                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                shareUri = uri
+                location = "下载(Download)/$displayName"
+            } else {
+                // Android 9 及以下：仍写缓存目录并通过分享/文件提供器给出
+                val dir = java.io.File(context.cacheDir, "export").apply { mkdirs() }
+                val file = java.io.File(dir, displayName)
+                counts = file.outputStream().use { out ->
+                    com.ggchat.android.data.HistoryExporter.write(sessions, out, blob)
+                }
+                shareUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                location = file.absolutePath
+            }
+            Triple(counts, location, shareUri)
         }
         android.os.Handler(android.os.Looper.getMainLooper()).post {
-            outcome.onSuccess { (counts, file, total) ->
+            outcome.onSuccess { (counts, location, shareUri) ->
                 runCatching {
-                    val uri = androidx.core.content.FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        file,
-                    )
+                    val uri = shareUri ?: return@runCatching
                     val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                         setType("application/zip")
                         putExtra(android.content.Intent.EXTRA_STREAM, uri)
@@ -1026,8 +1051,8 @@ private fun runHistoryExport(
                     }
                     context.startActivity(android.content.Intent.createChooser(send, "导出历史对话"))
                 }
-                android.util.Log.i("HistoryExport", "sessions=${counts.sessions}/$total messages=${counts.messages} images=${counts.images}")
-                onResult("已导出 ${counts.sessions}/$total 个会话 · ${counts.messages} 条消息 · ${counts.images} 张图片")
+                android.util.Log.i("HistoryExport", "saved=$location sessions=${counts.sessions} messages=${counts.messages} images=${counts.images}")
+                onResult("已导出到「$location」（${counts.sessions} 个会话 · ${counts.messages} 条消息 · ${counts.images} 张图片）")
             }.onFailure { e ->
                 android.util.Log.w("HistoryExport", "failed", e)
                 onResult("导出失败：" + (e.message ?: "请稍候重试"))

@@ -171,8 +171,10 @@ fun ChatInputBar(
     val fieldTopPx = with(density) { DsSize.inputFieldTopPadding.roundToPx() }
     val hintInt = colors.hint.toArgb()
     val textInt = colors.textPrimary.toArgb()
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onAttach(uri)
+    // 多选：文件改为 OpenMultipleDocuments（ACTION_OPEN_DOCUMENT + EXTRA_ALLOW_MULTIPLE），
+    // 系统文件选择器里长按可勾选多个文件，一次返回全部。
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        uris.forEach { uri -> onAttach(uri) }
     }
     // M312：键盘弹起时官方卡片会压扁。实测（1080×2400，键盘态）：
     // 官方卡片顶 1262px、我们 1210px → 我们高了 52px ≈ 19dp，从这里的最小高度扣掉。
@@ -224,8 +226,10 @@ fun ChatInputBar(
     // M431：改用 ACTION_GET_CONTENT（GetContent）。系统相册选择器的 picker URI 授权在本机会偶发
     // SecurityException（"Calling uid ... does not have permission to access picker uri"），
     // GetContent 返回带临时读权限的 content://，复制到私有目录后再用更稳。
-    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) onAttach(uri)
+    // 多选：相册改为 GetMultipleContents（ACTION_GET_CONTENT + EXTRA_ALLOW_MULTIPLE），
+    // 系统相册里长按可勾选多张，一次返回全部，避免来回翻找重复选择。
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        uris.forEach { uri -> onAttach(uri) }
     }
 
     // M446：照官方三态权限（xlb.a/b/c）：allow_all / allow_none / allow_selected。

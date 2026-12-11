@@ -625,31 +625,33 @@ private fun ProseLines(
             val nested = leading > 0
             val indentDp = ((leading / 2) * 14).dp
             // M437：官方双击选中的是「整段」——每段自己记位置、自己接双击，选中后用浅蓝底
-            var lineTop by remember(index) { mutableStateOf(0f) }
+            // 性能：行位置 / 布局结果改用普通持有者而非 mutableState —— 每行 Text 在布局回调里
+            // 写 state 会让整行（乃至整条长消息）反复重组，长对话下滑动/点击明显卡顿。
+            val lineTopHolder = remember(index) { floatArrayOf(0f) }
             val isSelected = selectedBlock != null && line == selectedBlock
             // M462：选中态的布局结果用于画两端的蓝色圆点（官方 24dp 圆、位于文字两端外侧）
-            var textLayout by remember(line) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+            val textLayoutHolder = remember(line) { arrayOfNulls<androidx.compose.ui.text.TextLayoutResult>(1) }
             val lineModifier = Modifier
                 .heightIn(min = lineHeight.value.dp)
                 .background(if (isSelected) selectedBlockColor else Color.Transparent)
-                .onGloballyPositioned { lineTop = it.positionInRoot().y }
+                .onGloballyPositioned { lineTopHolder[0] = it.positionInRoot().y }
                 .pointerInput(line) {
                     detectTapGestures(
                         onTap = { onTap() },
-                        onDoubleTap = { onDoubleTapBlock(line, lineTop) },
+                        onDoubleTap = { onDoubleTapBlock(line, lineTopHolder[0]) },
                     )
                 }
                 .then(
                     if (isSelected) {
                         Modifier.drawWithContent {
                             drawContent()
-                            drawSelectionHandles(textLayout, HandleBlue)
+                            drawSelectionHandles(textLayoutHolder[0], HandleBlue)
                         }
                     } else {
                         Modifier
                     },
                 )
-            val onLayout: (androidx.compose.ui.text.TextLayoutResult) -> Unit = { textLayout = it }
+            val onLayout: (androidx.compose.ui.text.TextLayoutResult) -> Unit = { textLayoutHolder[0] = it }
             // M494：行内公式走 InlineTextContent 占位（和引用角标同一套机制），文字仍可换行
             val bullets = when {
                 line.startsWith("- ") || line.startsWith("* ") -> if (nested) "◦  " else "•  "

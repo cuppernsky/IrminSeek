@@ -160,6 +160,11 @@ object BackupManager {
         restorePref("api_providers.xml", PROVIDERS, "API 供应商")
         restorePref("api_credentials.xml", CREDENTIALS, "API Key")
         restorePref("official_account.xml", ACCOUNT, "开放平台登录")
+        // 修复：SharedPreferences 是进程内缓存，直接覆盖 XML 文件运行时读到的仍是旧值（表现为“已还原”但 API Key / 第三方接口仍为空）。
+        // 把最关键的「密钥类」项显式写回 SharedPreferences —— 同时刷新内存缓存与落盘，恢复后立即生效、无需重启：
+        //   官方 Key → api_credentials(official_api_key)；第三方接口（含 apiKey）→ api_providers(active_id + providers)。
+        entries[CREDENTIALS]?.let { applyPrefStrings(context, "api_credentials", it, listOf("official_api_key")) }
+        entries[PROVIDERS]?.let { applyPrefStrings(context, "api_providers", it, listOf("active_id", "providers")) }
 
     // M668：聊天背景图
     entries[CHAT_BG]?.let {
@@ -178,6 +183,27 @@ object BackupManager {
 
         return RestoreResult(restored, needsRestart)
     }
+
+    /** 把 XML 里指定的若干 `<string name="..">` 值写回对应 SharedPreferences（刷新缓存 + 落盘，立即生效）。 */
+    private fun applyPrefStrings(context: Context, prefsName: String, xml: ByteArray, keys: List<String>) {
+        val sp = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val editor = sp.edit()
+        var any = false
+        for (k in keys) {
+            prefStringValue(xml, k)?.let { editor.putString(k, it); any = true }
+        }
+        if (any) editor.apply()
+    }
+
+    /** 从 SharedPreferences 的 XML 里取某个 `<string name="..">` 的值（备份里的明文 Key 足够用）。 */
+    private fun prefStringValue(xml: ByteArray, name: String): String? = runCatching {
+        val s = String(xml, Charsets.UTF_8)
+        val m = Regex("<string\\s+name=\"" + Regex.escape(name) + "\">([\\s\\S]*?)</string>").find(s)
+            ?: return@runCatching null
+        m.groupValues[1]
+            .replace("&lt;", "<").replace("&gt;", ">")
+            .replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    }.getOrNull()
 
     // ---------------------------------------------------------------- zip 读写（纯 JVM，可单测）
 

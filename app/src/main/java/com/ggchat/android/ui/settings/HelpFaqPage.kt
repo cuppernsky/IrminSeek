@@ -78,6 +78,13 @@ fun HelpFaqPage(onBack: () -> Unit) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 ContactRow("原应用", "https://github.com/ikunboy982688/ggchat")
                 ContactRow("修改者", "https://github.com/cuppernsky/IrminSeek")
+                Text(
+                    text = "本应用图标中字母r的绿色取自某只小草神的瞳孔",
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
             }
         }
         Text(

@@ -26,8 +26,8 @@ android {
         // 允许命令行覆盖版本号，用来产出「旧版本」包手测更新流程（包名/签名不变）：
         //   gradle assembleRelease -PversionCode=1 -PversionName=0.0.1
         // 不传时就是下面的正式版本号，正常构建不受影响。
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 10003
-        versionName = (project.findProperty("versionName") as String?) ?: "1.0.3"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1030022
+        versionName = (project.findProperty("versionName") as String?) ?: "1.0.3.0022"
 
         val localProps = Properties().apply {
             val file = rootProject.file("local.properties")
@@ -40,12 +40,17 @@ android {
     // 文件缺失时跳过配置（不含密钥的机器仍能装配 debug）。
     signingConfigs {
         create("release") {
+            // 优先用 app/sign/keystore.properties（真实签名），其次仓库根 keystore.properties（本地兜底）。
+            val ksFile = listOf(
+                rootProject.file("app/sign/keystore.properties"),
+                rootProject.file("keystore.properties"),
+            ).firstOrNull { it.exists() }
             val ksProps = Properties().apply {
-                val f = rootProject.file("keystore.properties")
-                if (f.exists()) f.inputStream().use { load(it) }
+                if (ksFile != null) ksFile.inputStream().use { load(it) }
             }
-            if (ksProps.getProperty("storeFile") != null) {
-                storeFile = file(ksProps.getProperty("storeFile"))
+            if (ksFile != null && ksProps.getProperty("storeFile") != null) {
+                // storeFile 相对 properties 文件所在目录解析
+                storeFile = ksFile.parentFile.resolve(ksProps.getProperty("storeFile"))
                 storePassword = ksProps.getProperty("storePassword")
                 keyAlias = ksProps.getProperty("keyAlias")
                 keyPassword = ksProps.getProperty("keyPassword")
@@ -69,7 +74,10 @@ android {
             buildConfigField("String", "API_KEY", "\"${localProps.getProperty("DEEPSEEK_API_KEY") ?: ""}\"")
             // M676：debug 也用 release 签名 —— 这样 debug 包可以**直接覆盖**已装的 release 包，
             // 便于用 `--es send_image <path>` 这类调试入口在真机上验证（正式发布不受影响）。
-            if (rootProject.file("keystore.properties").exists()) {
+            // 修正：正式密钥现在放在 app/sign（根目录 keystore.properties 已删除），两处都要认。
+            if (rootProject.file("keystore.properties").exists() ||
+                rootProject.file("app/sign/keystore.properties").exists()
+            ) {
                 signingConfig = signingConfigs.getByName("release")
             } else if (rootProject.file(".debug/debug.keystore").exists()) {
                 signingConfig = signingConfigs.getByName("debugLocal")
@@ -89,7 +97,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            if (rootProject.file("keystore.properties").exists()) {
+            val hasReleaseKeystore = listOf(
+                rootProject.file("app/sign/keystore.properties"),
+                rootProject.file("keystore.properties"),
+            ).any { it.exists() }
+            if (hasReleaseKeystore) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }

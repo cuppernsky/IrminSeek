@@ -78,6 +78,14 @@ data class StoredVersion(
     val usageBreakdown: UsageBreakdown? = null,
 )
 
+/** 「重新生成的回答」某个版本自己名下的后续对话（切版本时一并切换）。 */
+@Serializable
+data class StoredVersionTail(
+    val msgId: String = "",
+    val versionIndex: Int = 0,
+    val messages: List<StoredMessage> = emptyList(),
+)
+
 /**
  * M509：一轮请求的用量（公开 API `usage` 的镜像；字段含义见官方文档 billing 一节）。
  */
@@ -167,6 +175,8 @@ data class StoredSession(
     val messages: MutableList<StoredMessage> = mutableListOf(),
     /** 非当前分支的历史分支池（当前分支始终在 messages 里）。 */
     val branches: MutableList<StoredBranch> = mutableListOf(),
+    /** 每条「重新生成的回答」的每个版本，各自名下的后续对话（切版本时随之切换）。 */
+    val versionTails: MutableList<StoredVersionTail> = mutableListOf(),
 )
 
 /**
@@ -192,7 +202,10 @@ class SessionStore(private val context: Context) {
         }.getOrNull()
         if (parsed != null) {
             // 分支功能：给旧存档补齐 msgId / parentMsgId / insertedAt，并落盘保证 id 稳定
-            if (migrateMessageIds(parsed)) runCatching { save(parsed) }
+            var changed = migrateMessageIds(parsed)
+            // 上次进程在生成中被杀掉 → 把残留的「生成中」占位恢复成可识别的中断态
+            if (cleanupInterrupted(parsed)) changed = true
+            if (changed) runCatching { save(parsed) }
             return parsed
         }
         // 两份都解析失败：留证后返回空表，避免下一次 save 直接盖掉原始文件
@@ -214,6 +227,30 @@ class SessionStore(private val context: Context) {
      * 同时给 user 消息补 insertedAt（分叉器用它排序）。
      * @return true 表示有改动，需要回写。
      */
+    /**
+     * 上次进程在生成中被杀掉时，磁盘里会留下「生成中」占位（status = WIP）：
+     * - 已经有半成品的标记为 INCOMPLETE（界面可「继续生成」/「重新生成」）；
+     * - 一个字都没有的直接移除，避免重开时显示一条空白回答。
+     * @return true 表示有改动，需要回写。
+     */
+    private fun cleanupInterrupted(sessions: MutableList<StoredSession>): Boolean {
+        var changed = false
+        for (session in sessions) {
+            val iterator = session.messages.listIterator()
+            while (iterator.hasNext()) {
+                val m = iterator.next()
+                if (m.role != "assistant" || m.status != "WIP") continue
+                if (m.text.isBlank() && m.thinking.isBlank() && m.versions.isEmpty()) {
+                    iterator.remove()
+                } else {
+                    iterator.set(m.copy(status = "INCOMPLETE"))
+                }
+                changed = true
+            }
+        }
+        return changed
+    }
+
     private fun migrateMessageIds(sessions: MutableList<StoredSession>): Boolean {
         var changed = false
         for (session in sessions) {

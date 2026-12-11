@@ -453,6 +453,13 @@ private fun SessionRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            // 模式标识：快速=快 / 专家=专（帮助用户判断继续该对话的调用成本）
+            Text(
+                text = if (session.mode == ChatMode.EXPERT) "专" else "快",
+                fontSize = 11.sp,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(end = 6.dp),
+            )
             // M130：官方当前会话行右侧有「•••」入口（点开同一菜单）
             if (active && !selectMode) {
                 Box(

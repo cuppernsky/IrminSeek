@@ -293,7 +293,7 @@ fun TonePresetPage(onBack: () -> Unit, onToast: (String) -> Unit) {
                         Text(if (showPreview) "收起预览" else "预览实际发送内容", fontSize = 13.sp)
                     }
                     if (showPreview) {
-                        val sysText = draft.effectiveSystem().ifBlank { com.ggchat.android.core.backend.official.OfficialTone.SYSTEM_PROMPT }
+                        val sysText = draft.effectiveSystem()
                         val marker = com.ggchat.android.data.PresetMarkers.markerText(draft.thinkingMode)
                         Text(
                             "① system（约 ${estimateTokens(sysText)} tokens）",
@@ -302,7 +302,7 @@ fun TonePresetPage(onBack: () -> Unit, onToast: (String) -> Unit) {
                             modifier = Modifier.padding(top = 8.dp),
                         )
                         Text(
-                            sysText,
+                            sysText.ifBlank { "（留空：不发送 system 身份提示词）" },
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
                             color = colors.textPrimary,

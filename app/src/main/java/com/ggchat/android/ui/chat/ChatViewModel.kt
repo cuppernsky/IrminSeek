@@ -27,6 +27,8 @@ import com.ggchat.android.data.SessionStore
 import com.ggchat.android.data.SettingsStore
 import com.ggchat.android.data.StoredBranch
 import com.ggchat.android.data.StoredMessage
+import com.ggchat.android.data.StoredVersion
+import com.ggchat.android.data.StoredVersionTail
 import com.ggchat.android.data.StoredOpenLink
 import com.ggchat.android.data.StoredSearch
 import com.ggchat.android.data.StoredSearchResult
@@ -52,6 +54,8 @@ data class SessionSummary(
     val title: String,
     val updatedAt: Long,
     val pinned: Boolean = false,
+    /** 该会话使用的模式（快速/专家），用于会话列表与顶栏的「快 / 专」标识。 */
+    val mode: ChatMode = ChatMode.FAST,
 )
 
 data class ChatUiState(
@@ -62,6 +66,8 @@ data class ChatUiState(
     /** M441：正在编辑的**回答**下标（编辑结果存成该回答的新版本，不发请求） */
     val editingAnswerIndex: Int? = null,
     val editDraft: String = "",
+    /** 进入编辑态前输入框里的附件；点 ✕ 取消编辑时据此恢复（编辑历史提问会把原图载入输入框） */
+    val editDraftAttachments: List<com.ggchat.android.core.model.Attachment> = emptyList(),
     val mode: ChatMode = ChatMode.FAST,
     val thinking: Boolean = false,
     val search: Boolean = false,
@@ -165,6 +171,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
          * 会把主线程拖出可见的卡顿。800ms 在通知栏里看着就是"在动"，秒表也够细。
          */
         const val PROGRESS_TICK_MS = 800L
+
+        /**
+         * 流式过程中「半成品落盘」的节流间隔（毫秒）。
+         *
+         * 每来一段正文都写整张会话表会卡主线程（序列化成本随会话增长），
+         * 1.2 秒一次既能把「切后台被杀」的损失压到一两句，又不会影响出字流畅度。
+         */
+        const val PARTIAL_PERSIST_MS = 1200L
     }
 
     /**
@@ -199,6 +213,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // M544：把存量预设里 M493 追加的身份段清掉（只保留官方那一句），只跑一次
         tonePresets.migrateIdentityOnce()
+        // 恢复上次打开的会话：切后台 / Activity 重建后回到原对话，而不是回到首页
+        settings.lastSessionId?.let { id ->
+            current = sessions.firstOrNull { it.id == id } ?: StoredSession(id = id)
+        }
         // M322：清掉历史遗留的空会话（旧版点「+」会不停新建「新对话」，抽屉里堆积一堆空会话），
         // 保留当前会话（哪怕它是空的）与非空会话。
         sessions.removeAll { it.messages.isEmpty() && it.id != current.id }
@@ -315,7 +333,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (index !in state.messages.indices) return
         val target = current.messages.getOrNull(index) ?: return
         if (target.role != "user") return
-        state = state.copy(editingIndex = index, editDraft = state.input, input = target.text)
+        state = state.copy(
+            editingIndex = index,
+            editDraft = state.input,
+            // 记住编辑前的输入框附件，取消编辑时恢复
+            editDraftAttachments = state.attachments,
+            input = target.text,
+            // 重新编辑历史提问时把原提问的图片/附件带回输入框，用户可在此基础上增删
+            attachments = target.attachments,
+        )
+        settings.saveDraft(current.id, target.text)
     }
 
     /**
@@ -331,8 +358,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             editingAnswerIndex = index,
             editingIndex = null,
             editDraft = state.input,
+            editDraftAttachments = state.attachments,
             input = picked?.text ?: target.text,
         )
+        settings.saveDraft(current.id, state.input)
     }
 
     /** 关掉「修改输入 / 编辑回答」：恢复进编辑态之前输入框里的草稿，消息不动。 */
@@ -343,7 +372,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             editingAnswerIndex = null,
             input = state.editDraft,
             editDraft = "",
+            // 取消编辑：附件恢复到进入编辑前的状态（编辑历史提问载入的原图一并撤掉）
+            attachments = state.editDraftAttachments,
+            editDraftAttachments = emptyList(),
         )
+        settings.saveDraft(current.id, state.input)
     }
 
     /**
@@ -364,6 +397,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             citations = target.citations,
         )
         val prior = target.versions.ifEmpty { listOf(base) }
+        // 编辑回答会产生新版本；把「当前版本的后续」先记到旧版本名下，保证切回旧版本时后续还在
+        setVersionTail(target.msgId, target.versionIndex, current.messages.drop(index + 1))
         val versions = prior + base.copy(text = text)
         current.messages[index] = target.copy(
             text = text,
@@ -378,10 +413,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         state = state.copy(
             input = "",
             editDraft = "",
+            editDraftAttachments = emptyList(),
             editingAnswerIndex = null,
             editingIndex = null,
             messages = buildMessages(),
         )
+        settings.saveDraft(current.id, "")
         persist()
     }
 
@@ -404,6 +441,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onInputChange(text: String) {
         state = state.copy(input = text)
+        settings.saveDraft(current.id, text)
     }
 
     fun toggleThinking() {
@@ -645,7 +683,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 restore(current)
             }
-            state = state.copy(editingIndex = null, editDraft = "")
+            state = state.copy(editingIndex = null, editDraft = "", editDraftAttachments = emptyList())
         }
 
         // 全删光之后（或任何 current 还不在 sessions 里的情况）先挂进去，否则 persist() 只写 sessions，消息会丢
@@ -662,7 +700,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (current.title == "新对话" || current.title.isBlank()) {
             current.title = (text.ifBlank { attachments.firstOrNull()?.name.orEmpty() }).take(18)
         }
-        state = state.copy(input = "", attachments = emptyList(), messages = buildMessages(), error = null)
+        state = state.copy(input = "", attachments = emptyList(), editDraftAttachments = emptyList(), messages = buildMessages(), error = null)
+        settings.saveDraft(current.id, "")
         persist()
         // M432：附件在发送协程里上传（Files API），拿到 file-api-... 再发请求
         // M607：开启「在对话中使用 MCP 工具」且存在已启用服务器时，这一轮交给 MCP 工具循环（非流式）
@@ -932,6 +971,23 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
 }
     /** M427：正在「重新生成」时，被替换的那条回答（收尾时把新内容作为新版本追加回去）。 */
     private var regenerateTarget: StoredMessage? = null
+    /**
+     * 重新生成前的完整会话快照。
+     *
+     * 重新生成会先把旧回答从内存里截掉；如果这一轮失败（服务端报错 / 连接中断 / 页面被销毁），
+     * 必须回滚到这份快照，否则「原有的回答连同后续」会一起消失（用户反馈的空白问题）。
+     */
+    private var regenerateBackup: StoredSession? = null
+
+    /**
+     * 普通发送时写进存储的「生成中」占位回答的 msgId。
+     *
+     * 流式过程中按节流把半成品写进这条占位（status = WIP）：切后台被系统杀进程后，
+     * 重新打开会话仍能看到已生成的部分，而不是一条空白/什么都没有的回答。
+     */
+    private var streamingPlaceholderId: String? = null
+    /** 半成品落盘节流时间戳（毫秒）。 */
+    private var lastPartialPersistAt = 0L
 
     /**
      * M505：这条回答能否「继续生成」。
@@ -1078,30 +1134,98 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
 
 
 
-    fun regenerate() {
+    /**
+     * 重新生成某一条回答。默认（[messageId] 为 null）= 最后一条回答；传消息 id 时针对该条。
+     *
+     * 官方语义：重新生成不是「删掉旧的」，而是给这条回答加一个新版本，可 < 2/2 > 切回旧版。
+     * 对**中间**某条回答重新生成时，它之后的对话会存进该回答「旧版本」的版本尾（versionTails），
+     * 切回旧版本时后续仍在；新版本默认从这条回答重新开始（与官方分支语义一致）。
+     */
+    fun regenerate(messageId: Long? = null) {
         if (state.sending) return
-        val lastUser = current.messages.lastOrNull { it.role == "user" } ?: return
-        if (lastUser.text.isBlank()) return
+        val pos = if (messageId != null) messageId.toInt() else current.messages.indexOfLast { it.role == "assistant" }
+        val target = current.messages.getOrNull(pos) ?: return
+        if (target.role != "assistant") return
+        // 触发这条回答的提问：它在 target 之前最近的 user
+        val userPos = (pos - 1 downTo 0).firstOrNull { current.messages[it].role == "user" } ?: return
+        val lastUser = current.messages[userPos]
+        // 只发了图片/文件、没有文字的提问也要能重新生成
+        if (lastUser.text.isBlank() && lastUser.attachments.isEmpty()) return
 
-        // 官方：重新生成不是「删掉旧的」，而是给这一轮回答加一个新版本，底部可以 < 2/2 > 切回旧的
-        regenerateTarget = current.messages.lastOrNull { it.role == "assistant" }
+        // 先完整备份：这一轮失败/被中断时要能原样回滚（含旧回答、后续、分支、版本尾）。
+        // 注意不能在开头就 persist 截断后的会话 —— 那样进程一被杀，旧回答就永远没了。
+        regenerateBackup = current.snapshot()
 
-        while (current.messages.isNotEmpty() && current.messages.last().role == "assistant") {
-            current.messages.removeAt(current.messages.lastIndex)
+        // 中间回答：先把「它之后的对话」存成该回答当前版本的版本尾，切回旧版本时还能看到
+        val tail = current.messages.drop(pos + 1)
+        if (tail.isNotEmpty()) {
+            setVersionTail(target.msgId, target.versionIndex, tail)
         }
-        if (history.isNotEmpty() && history.last().role == "assistant") history.removeAt(history.lastIndex)
+        // 从显示里移除「被重生成的回答及其后续」，只留下分叉点之前的上下文
+        while (current.messages.size > pos) current.messages.removeAt(current.messages.lastIndex)
+        // 从存储重建 history（此时末尾是本轮 user）
+        restore(current, preserveInput = true)
+        // 把本轮 user 从待发送历史移除 —— stream() 会且只会重新追加一次，避免重复叠加
+        if (history.isNotEmpty() && history.last().role == "user") {
+            history.removeAt(history.lastIndex)
+        }
+
+        // 目标回答作为新版本的载体，stream() 结束后会用它的 copy 追加到末尾（= 原位置）
+        regenerateTarget = target
+
+        // 重新生成时把原提问的图片/附件一并重发，避免只重发文字导致图片丢失
+        val regenerateAttachments = lastUser.attachments
+        val regenerateText = AttachmentPrompt.build(lastUser.text, regenerateAttachments) { a -> readTextAttachment(a) }
 
         state = state.copy(messages = buildMessages(), error = null)
-        persist()
-        stream(lastUser.text)
+        // 故意不 persist：截断只发生在内存里，流式成功收尾才落盘；
+        // 中途失败/被杀时磁盘上仍是完整的旧回答（见 regenerateBackup）。
+        stream(regenerateText, regenerateAttachments)
     }
 
     /** 切换到某一轮回答的第 [index] 个版本。 */
+    /** 取某条回答某个版本对应的「后续对话」（只含该版本分支下的消息）。 */
+    private fun versionTail(msgId: String, index: Int): List<StoredMessage> =
+        current.versionTails.firstOrNull { it.msgId == msgId && it.versionIndex == index }?.messages ?: emptyList()
+
+    /** 会话的浅快照：消息/分支/版本尾的列表本身复制一份，元素仍是不可变数据类。 */
+    private fun StoredSession.snapshot(): StoredSession = copy(
+        messages = messages.toMutableList(),
+        branches = branches.toMutableList(),
+        versionTails = versionTails.toMutableList(),
+    )
+
+    /** 把一条存储消息的当前正文抽出成一个「回答版本」（重新生成时旧版要留在 versions 里）。 */
+    private fun StoredMessage.toStoredVersion(): StoredVersion = StoredVersion(
+        text = text,
+        thinking = thinking,
+        elapsed = elapsed,
+        status = status,
+        searches = searches,
+        openedLinks = openedLinks,
+        citations = citations,
+    )
+
+    /** 保存/清除某条回答某个版本的「后续对话」。空列表 = 删除。 */
+    private fun setVersionTail(msgId: String, index: Int, msgs: List<StoredMessage>) {
+        current.versionTails.removeAll { it.msgId == msgId && it.versionIndex == index }
+        if (msgs.isNotEmpty()) current.versionTails += StoredVersionTail(msgId, index, msgs)
+    }
+
+    /** 切换到某一轮回答的第 [index] 个版本 —— 连同该版本自己的后续对话一起切换。 */
     fun switchVersion(messageId: Long, index: Int) {
+        if (state.sending) return
         val position = messageId.toInt()
         val stored = current.messages.getOrNull(position) ?: return
         val versions = stored.versions
         if (stored.role != "assistant" || index !in versions.indices) return
+        if (index == stored.versionIndex) return
+        // 当前版本之后的对话属于「当前版本」的分支，先存起来
+        val currentTail = current.messages.drop(position + 1)
+        setVersionTail(stored.msgId, stored.versionIndex, currentTail)
+        // 目标版本自己的后续（没有则为空 → 只显示到该回答为止）
+        val targetTail = versionTail(stored.msgId, index)
+        setVersionTail(stored.msgId, index, emptyList())
         val version = versions[index]
         current.messages[position] = stored.copy(
             text = version.text,
@@ -1113,8 +1237,52 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
             citations = version.citations,
             versionIndex = index,
         )
+        // 用目标版本的后续替换当前位置之后的整段
+        while (current.messages.size > position + 1) current.messages.removeAt(current.messages.lastIndex)
+        current.messages.addAll(targetTail)
+        current.updatedAt = System.currentTimeMillis()
         persist()
-        state = state.copy(messages = buildMessages())
+        // 重建历史，保证后续提问基于「这一版 + 它的后续」
+        restore(current, preserveInput = true)
+    }
+
+    /**
+     * 打开一条搜索结果：必要时切换到命中内容所在的分支 / 回答版本，返回命中消息在新列表中的下标。
+     * 复用已验证的 switchBranch / switchVersion，避免直接改数据导致分支丢失。
+     */
+    fun openSearchTarget(target: SearchTarget): Int {
+        openSession(target.sessionId)
+        return when (val r = target.reveal) {
+            SearchReveal.Current -> target.messageIndex
+            is SearchReveal.Branch -> revealBranch(r) ?: target.messageIndex
+            is SearchReveal.VersionTail -> revealVersionAt(r.msgId, r.versionIndex, r.offset, tail = true) ?: target.messageIndex
+            is SearchReveal.Version -> revealVersionAt(r.msgId, r.versionIndex, 0, tail = false) ?: target.messageIndex
+        }
+    }
+
+    /** 切到某条历史分支（编辑提问产生）。分叉点必须在当前路径上，否则放弃（退回仅打开会话）。 */
+    private fun revealBranch(r: SearchReveal.Branch): Int? {
+        val onPath = current.messages.indexOfFirst { it.msgId == r.firstMsgId }
+        if (onPath >= 0) return onPath + r.offset
+        val parentId = r.anchorMsgId
+        val anchorIndex = if (parentId == null) -1 else current.messages.indexOfFirst { it.msgId == parentId }
+        if (parentId != null && anchorIndex < 0) return null
+        val childPos = anchorIndex + 1
+        if (childPos !in current.messages.indices) return null
+        val currentChild = current.messages[childPos]
+        if (currentChild.role != "user") return null
+        val targetIndex = siblingIds(parentId, currentChild).indexOfFirst { it == r.firstMsgId }
+        if (targetIndex < 0) return null
+        switchBranch(childPos.toLong(), targetIndex)
+        return childPos + r.offset
+    }
+
+    /** 切到某条回答的某个版本（连同它的后续）；tail=true 表示命中在后续里，返回其后第一条的下标。 */
+    private fun revealVersionAt(msgId: String, versionIndex: Int, offset: Int, tail: Boolean): Int? {
+        val pos = current.messages.indexOfFirst { it.msgId == msgId }
+        if (pos < 0) return null
+        switchVersion(pos.toLong(), versionIndex)
+        return if (tail) pos + 1 + offset else pos
     }
 
     /**
@@ -1293,6 +1461,28 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
         val search = current.search
 
         stopRequested = false
+        // 本轮是否是「重新生成」（旧回答已被截断，需要在旧版本基础上追加新版本）
+        val regenTarget = regenerateTarget
+        regenerateTarget = null
+        streamingPlaceholderId = null
+        lastPartialPersistAt = 0L
+        if (regenTarget == null) {
+            // 普通发送：先写一条「生成中」占位。
+            // 流式期间会按节流把半成品写进它；切后台被系统杀进程后重开，仍能看到已生成的部分。
+            // 它不会显示在当前列表里（buildMessages 过滤 WIP 占位），收尾时原地替换成最终回答。
+            val placeholder = StoredMessage(
+                role = "assistant",
+                text = "",
+                status = "WIP",
+                msgId = UUID.randomUUID().toString(),
+                parentMsgId = current.messages.lastOrNull { it.role == "user" }?.msgId,
+                insertedAt = System.currentTimeMillis(),
+            )
+            current.messages += placeholder
+            streamingPlaceholderId = placeholder.msgId
+            current.updatedAt = System.currentTimeMillis()
+            persist()
+        }
         // 官方「已思考（用时 N 秒）」来自服务端 patch；走官方 API 时该字段为空，这里用客户端计时补齐
         val requestStart = System.currentTimeMillis()
         var thinkingSecs: Double? = null
@@ -1423,14 +1613,18 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
                     when (chunk) {
                         is StreamChunk.Reasoning -> {
                             builder.reasoning(chunk.text).forEach { reducer.consume(SseEvent(null, it.toString())) }
-                            state = state.copy(streaming = reducer.message())
+                            val msg = reducer.message()
+                            state = state.copy(streaming = msg)
+                            persistPartial(msg, thinkingSecs)
                         }
                         is StreamChunk.Content -> {
                             if (thinkingSecs == null) {
                                 thinkingSecs = (System.currentTimeMillis() - requestStart) / 1000.0
                             }
                             builder.content(chunk.text).forEach { reducer.consume(SseEvent(null, it.toString())) }
-                            state = state.copy(streaming = reducer.message()?.withThinkingElapsed(thinkingSecs))
+                            val msg = reducer.message()?.withThinkingElapsed(thinkingSecs)
+                            state = state.copy(streaming = msg)
+                            persistPartial(msg, thinkingSecs)
                         }
                         is StreamChunk.Annotations -> {
                             citations = parseCitations(chunk.json)
@@ -1458,7 +1652,8 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
                                 current.title = chunk.text.take(40)
                                 current.updatedAt = System.currentTimeMillis()
                                 refreshSummaries()
-                                persist()
+                                // 重新生成期间不要把「已截断的会话」写盘：否则中途失败/被杀，旧回答就没了
+                                if (regenTarget == null) persist()
                             }
                         }
                         is StreamChunk.Usage -> {
@@ -1488,13 +1683,25 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
             } catch (_: StopStreamException) {
                 // 用户主动停止：保留已生成内容，下面照常收尾；状态记 INCOMPLETE（官方同款，可继续生成）
                 stoppedByUser = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // 页面被销毁 / ViewModel 被清理（切后台后 Activity 重建等）：先把中断态落盘再退出，
+                // 否则重新进入时这轮回答会凭空消失（重新生成时旧回答也会一起没）。
+                abortStream(null)
+                throw e
+            } catch (e: Exception) {
+                // 网络中断 / 服务端异常等：统一走下面的失败回滚，避免留下空回答
+                failure = failure ?: e.message?.takeIf { it.isNotBlank() } ?: "网络连接中断"
             }
 
             val finalMessage = reducer.message()?.withThinkingElapsed(thinkingSecs)
                 ?.let { if (citations.isEmpty()) it else it.copy(citations = citations) }
-            if (failure != null || finalMessage == null) {
-                state = state.copy(sending = false, streaming = null, error = failure ?: "没有收到有效响应")
-                cancelProgressNotify()
+            if (failure != null) {
+                abortStream(failure)
+                return@launch
+            }
+            if (finalMessage == null || finalMessage.answerText.isBlank()) {
+                // 一个正文字都没拿到：用户自己停止的不算错误，其余按「没有收到有效响应」处理
+                abortStream(if (stoppedByUser) null else "没有收到有效响应")
                 return@launch
             }
 
@@ -1588,25 +1795,15 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
                 )
             }
 
-            val target = regenerateTarget
-            regenerateTarget = null
-            current.messages += if (target != null) {
-                // M427：重新生成 —— 旧回答作为第 1 版保留，新回答是第 2 版
-                val prior = target.versions.ifEmpty {
-                    listOf(
-                        com.ggchat.android.data.StoredVersion(
-                            text = target.text,
-                            thinking = target.thinking,
-                            elapsed = target.elapsed,
-                            status = target.status,
-                            searches = target.searches,
-                            openedLinks = target.openedLinks,
-                            citations = target.citations,
-                        ),
-                    )
-                }
+            val placeholderId = streamingPlaceholderId
+            streamingPlaceholderId = null
+            lastPartialPersistAt = 0L
+            regenerateBackup = null
+            if (regenTarget != null) {
+                // M427：重新生成 —— 旧回答作为旧版本保留，新回答追加为新版本
+                val prior = regenTarget.versions.ifEmpty { listOf(regenTarget.toStoredVersion()) }
                 val versions = prior + newVersion
-                target.copy(
+                current.messages += regenTarget.copy(
                     text = newVersion.text,
                     thinking = newVersion.thinking,
                     elapsed = newVersion.elapsed,
@@ -1623,24 +1820,41 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
                     usageBreakdown = breakdown,
                 )
             } else {
-                StoredMessage(
-                    role = "assistant",
-                    text = newVersion.text,
-                    thinking = newVersion.thinking,
-                    elapsed = newVersion.elapsed,
-                    status = newVersion.status,
-                    msgId = UUID.randomUUID().toString(),
-                    parentMsgId = current.messages.lastOrNull { it.role == "user" }?.msgId,
-                    insertedAt = System.currentTimeMillis(),
-                    searches = newVersion.searches,
-                    openedLinks = newVersion.openedLinks,
-                    citations = newVersion.citations,
-                    // M508：阅读链接（含 signature）落盘，供下一轮原样回传
-                    readLinks = storedReadLinks,
-                    // M509：用量与明细（面板数据本地按官方价目表算好并冻结）
-                    usage = storedUsage,
-                    usageBreakdown = breakdown,
-                )
+                // 普通发送：原地替换「生成中」占位，消息 id / 位置保持不变
+                val pos = placeholderId?.let { id -> current.messages.indexOfLast { it.msgId == id } } ?: -1
+                if (pos >= 0) {
+                    val base = current.messages[pos]
+                    current.messages[pos] = base.copy(
+                        text = newVersion.text,
+                        thinking = newVersion.thinking,
+                        elapsed = newVersion.elapsed,
+                        status = newVersion.status,
+                        searches = newVersion.searches,
+                        openedLinks = newVersion.openedLinks,
+                        citations = newVersion.citations,
+                        readLinks = storedReadLinks,
+                        usage = storedUsage,
+                        usageBreakdown = breakdown,
+                    )
+                } else {
+                    // 兜底：占位已被清理（极端情况下磁盘清理/切会话），照常追加一条
+                    current.messages += StoredMessage(
+                        role = "assistant",
+                        text = newVersion.text,
+                        thinking = newVersion.thinking,
+                        elapsed = newVersion.elapsed,
+                        status = newVersion.status,
+                        msgId = placeholderId ?: UUID.randomUUID().toString(),
+                        parentMsgId = current.messages.lastOrNull { it.role == "user" }?.msgId,
+                        insertedAt = System.currentTimeMillis(),
+                        searches = newVersion.searches,
+                        openedLinks = newVersion.openedLinks,
+                        citations = newVersion.citations,
+                        readLinks = storedReadLinks,
+                        usage = storedUsage,
+                        usageBreakdown = breakdown,
+                    )
+                }
             }
             current.updatedAt = System.currentTimeMillis()
 
@@ -1679,6 +1893,66 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
         }
     }
 
+    /**
+     * 流式中断 / 失败的收尾。
+     *
+     * - 重新生成：回滚到生成前的完整快照 —— 旧回答、后续、分支、版本尾都还在（用户反馈的「原有回复丢失」）；
+     * - 普通发送：一个正文都没有的占位直接删掉，已有半成品的标记 INCOMPLETE（可继续生成/重新生成），不再留空回答。
+     *
+     * @param message 展示给用户的错误；null = 用户自己停止，不报错。
+     */
+    private fun abortStream(message: String?) {
+        val backup = regenerateBackup
+        regenerateBackup = null
+        val placeholderId = streamingPlaceholderId
+        streamingPlaceholderId = null
+        lastPartialPersistAt = 0L
+        if (backup != null) {
+            current = backup
+            val index = sessions.indexOfFirst { it.id == backup.id }
+            if (index >= 0) sessions[index] = backup else sessions += backup
+            restore(current, preserveInput = true)
+            persist()
+        } else {
+            val index = placeholderId?.let { id -> current.messages.indexOfLast { it.msgId == id } } ?: -1
+            if (index >= 0) {
+                val m = current.messages[index]
+                if (m.text.isBlank() && m.thinking.isBlank()) {
+                    current.messages.removeAt(index)
+                } else {
+                    current.messages[index] = m.copy(status = "INCOMPLETE")
+                }
+                current.updatedAt = System.currentTimeMillis()
+            }
+            restore(current, preserveInput = true)
+            persist()
+        }
+        cancelProgressNotify()
+        state = state.copy(sending = false, streaming = null, error = message)
+    }
+
+    /** 流式中的半成品按节流写进「生成中」占位：切后台被系统杀进程后重开，仍能看到已生成的部分。 */
+    private fun persistPartial(msg: ChatMessage?, thinkingSecs: Double?) {
+        val id = streamingPlaceholderId ?: return
+        if (msg == null) return
+        val answer = msg.answerText
+        val think = msg.thinkingText
+        if (answer.isBlank() && think.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (now - lastPartialPersistAt < PARTIAL_PERSIST_MS) return
+        val index = current.messages.indexOfLast { it.msgId == id }
+        if (index < 0) return
+        lastPartialPersistAt = now
+        current.messages[index] = current.messages[index].copy(
+            text = answer,
+            thinking = think,
+            elapsed = thinkingSecs,
+            status = "WIP",
+        )
+        current.updatedAt = now
+        persist()
+    }
+
     private fun ChatMessage.withThinkingElapsed(secs: Double?): ChatMessage {
         if (secs == null) return this
         return copy(
@@ -1700,6 +1974,9 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
      *    否则用户在通话里说的话要等重启才能看到。
      */
     fun refreshFromStore() {
+        // 正在生成时不重读磁盘：磁盘上还没有这轮回答（或者只有半成品），
+        // 重读会把内存里正在推进的流式状态顶掉，回到前台就只剩一条提问（用户看到的「空白」）。
+        if (state.sending) return
         // 回前台时保留用户尚未发送的输入草稿（切出去复制文字再回来的常见场景）
         val stayId = state.currentSessionId ?: current.id
         val latest = store.load()
@@ -1723,13 +2000,8 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
         }
         val mine = state.currentSessionId?.let { id -> latest.firstOrNull { it.id == id } }
         val newest = latest.maxByOrNull { it.updatedAt } ?: return
-        // 当前会话有未发送草稿时，不要因为"别的会话更新更晚"把用户切走（否则草稿会跟着丢）
-        val hasDraft = state.input.isNotBlank()
-        val target = when {
-            hasDraft && mine != null -> mine
-            mine == null || newest.updatedAt > mine.updatedAt -> newest
-            else -> mine
-        }
+        // 始终停留在当前会话；只有当前会话已不存在时才回退到最近会话
+        val target = mine ?: newest
         current = target
         // 只有仍停在同一个会话时才保留草稿；切到别的会话则清空
         restore(target, preserveInput = target.id == stayId)
@@ -1737,6 +2009,7 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
     }
 
     private fun restore(session: StoredSession, preserveInput: Boolean = false) {
+        settings.lastSessionId = session.id
         history.clear()
         // M531：按官方 公开说明 的 isUsableReply 语义过滤历史 —— 失败/空的助手消息不进上下文，
         // 末尾没拿到回答的提问也丢掉（否则会和新提问连在一起发出去）。
@@ -1780,7 +2053,7 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
             currentSessionId = session.id,
             currentTitle = session.title,
             // 回前台刷新时保留用户尚未发送的草稿，避免切后台再回来输入被清空
-            input = if (preserveInput) state.input else "",
+            input = if (preserveInput) state.input else settings.draftOf(session.id),
             error = null,
         )
         // M540：切会话后刷新上下文用量快照（窗口 / 已用 / 预设历史条数）
@@ -1804,6 +2077,8 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
         val result = mutableListOf<ChatMessage>()
         var id = 0L
         for ((index, stored) in current.messages.withIndex()) {
+            // 流式「生成中」占位只用于落盘/被杀恢复，不进列表（否则会和流式气泡重复显示一条空回答）
+            if (stored.role == "assistant" && stored.status == "WIP" && stored.versions.isEmpty()) continue
             if (stored.role == "user") {
                 val parentMsgId = current.messages.getOrNull(index - 1)?.msgId
                 val siblings = siblingIds(parentMsgId, stored)
@@ -2185,7 +2460,7 @@ private fun readLinkBlocksJson(links: List<com.ggchat.android.data.StoredReadLin
             currentTitle = current.title,
             sessions = sessions
                 .sortedWith(compareByDescending<StoredSession> { it.pinned }.thenByDescending { it.updatedAt })
-                .map { SessionSummary(it.id, it.title, it.updatedAt, it.pinned) },
+                .map { SessionSummary(it.id, it.title, it.updatedAt, it.pinned, ChatMode.fromName(it.mode)) },
             currentSessionId = current.id,
         )
     }

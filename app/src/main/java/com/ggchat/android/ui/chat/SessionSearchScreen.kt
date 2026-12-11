@@ -69,32 +69,67 @@ fun SessionSearchScreen(onBack: () -> Unit, onOpen: (SearchTarget) -> Unit = {})
     androidx.compose.runtime.LaunchedEffect(Unit) { focusRequester.requestFocus() }
     val stored = remember { SessionStore(context).load() }
 
-    // M209：官方是""每条命中消息一行""（同一会话多次命中时带 N/M 计数），不是每个会话一行
+    // 搜索范围：当前分支 + 所有历史分支(branches) + 各回答版本的后续(versionTails) + 其它回答版本(versions)。
+    // 每条命中带上「如何切到它所在分支/版本」的信息（reveal），点击后由 ViewModel 切过去并定位。
     val results = remember(query, stored) {
         if (query.isBlank()) {
             emptyList()
         } else {
             buildList {
                 stored.sortedByDescending { it.updatedAt }.forEach { session ->
-                    val matches = session.messages.withIndex()
-                        .filter { it.value.text.contains(query, ignoreCase = true) }
-                    val total = matches.size
-                    val matchIndices = matches.map { it.index }
+                    var seq = 0
+                    val raw = mutableListOf<RawHit>()
+                    fun scan(text: String, role: String, reveal: SearchReveal, idxHint: Int) {
+                        if (text.contains(query, ignoreCase = true)) {
+                            raw += RawHit(text, role, reveal, idxHint, "${session.id}#${seq++}")
+                        }
+                    }
+                    // 当前分支
+                    session.messages.forEachIndexed { i, m ->
+                        scan(m.text, m.role, SearchReveal.Current, i)
+                        m.versions.forEachIndexed { vi, v ->
+                            if (vi != m.versionIndex) scan(v.text, m.role, SearchReveal.Version(m.msgId, vi), i)
+                        }
+                    }
+                    // 历史分支（编辑提问产生）
+                    session.branches.forEach { b ->
+                        val firstId = b.messages.firstOrNull()?.msgId
+                        if (firstId != null) {
+                            b.messages.forEachIndexed { j, m ->
+                                scan(m.text, m.role, SearchReveal.Branch(b.anchorMsgId, firstId, j), j)
+                                m.versions.forEachIndexed { vi, v ->
+                                    if (vi != m.versionIndex) scan(v.text, m.role, SearchReveal.Version(m.msgId, vi), j)
+                                }
+                            }
+                        }
+                    }
+                    // 其它回答版本各自的后续
+                    session.versionTails.forEach { vt ->
+                        vt.messages.forEachIndexed { j, m ->
+                            scan(m.text, m.role, SearchReveal.VersionTail(vt.msgId, vt.versionIndex, j), j)
+                            m.versions.forEachIndexed { vi, v ->
+                                if (vi != m.versionIndex) scan(v.text, m.role, SearchReveal.Version(m.msgId, vi), j)
+                            }
+                        }
+                    }
+                    val total = raw.size
                     // 官方列表里最新命中排在前，计数按时间正序编号 → 最新的是 total/total
-                    matches.asReversed().forEachIndexed { index, entry ->
+                    raw.asReversed().forEachIndexed { index, r ->
                         add(
                             SearchHit(
                                 sessionId = session.id,
                                 title = session.title,
                                 updatedAt = session.updatedAt,
                                 // M442：摘要先剥掉 Markdown 标记（官方摘要里没有 ** / # 这类符号）
-                                snippet = snippetAround(stripMarkdown(entry.value.text), query),
+                                snippet = snippetAround(stripMarkdown(r.text), query),
                                 counter = if (total > 1) "${total - index}/$total" else null,
-                                isUser = entry.value.role == "user",
-                                messageIndex = entry.index,
+                                isUser = r.role == "user",
+                                messageIndex = r.idxHint,
                                 ordinal = total - index,
                                 total = total,
-                                matchIndices = matchIndices,
+                                matchIndices = emptyList(),
+                                reveal = r.reveal,
+                                key = r.key,
                             ),
                         )
                     }
@@ -225,6 +260,26 @@ data class SearchHit(
     val ordinal: Int = 1,
     val total: Int = 1,
     val matchIndices: List<Int> = emptyList(),
+    /** 点击后如何切到这条命中所在的分支/版本。 */
+    val reveal: SearchReveal = SearchReveal.Current,
+    /** LazyColumn 稳定 key（跨分支唯一）。 */
+    val key: String = "",
+)
+
+/** 搜索结果需要“揭开的路径”：当前分支 / 某历史分支 / 某版本的后续 / 某回答的其它版本。 */
+sealed interface SearchReveal {
+    data object Current : SearchReveal
+    data class Branch(val anchorMsgId: String?, val firstMsgId: String, val offset: Int) : SearchReveal
+    data class VersionTail(val msgId: String, val versionIndex: Int, val offset: Int) : SearchReveal
+    data class Version(val msgId: String, val versionIndex: Int) : SearchReveal
+}
+
+private data class RawHit(
+    val text: String,
+    val role: String,
+    val reveal: SearchReveal,
+    val idxHint: Int,
+    val key: String,
 )
 
 /**
@@ -234,7 +289,7 @@ data class SearchHit(
  * 正文截断后前缀相同），key 撞了会让 LazyColumn 抛 "Key ... was already used" 直接闪退。
  * 加上消息下标才是同一会话内唯一、跨重组稳定的 key。
  */
-internal fun searchHitKey(hit: SearchHit): String = hit.sessionId + "#" + hit.messageIndex
+internal fun searchHitKey(hit: SearchHit): String = hit.key.ifBlank { hit.sessionId + "#" + hit.messageIndex }
 
 @Composable
 private fun SearchRow(hit: SearchHit, query: String, onOpen: (SearchTarget) -> Unit) {
@@ -243,7 +298,7 @@ private fun SearchRow(hit: SearchHit, query: String, onOpen: (SearchTarget) -> U
         modifier = Modifier
             .fillMaxWidth()
             // M133：官方搜索结果可点进会话（此前 clone 无 clickable）
-            .clickable { onOpen(SearchTarget(hit.sessionId, hit.messageIndex, hit.ordinal, hit.total, query, hit.matchIndices)) }
+            .clickable { onOpen(SearchTarget(hit.sessionId, hit.messageIndex, hit.ordinal, hit.total, query, hit.matchIndices, hit.reveal)) }
             // M208：官方行距 204px（clone 213）→ 垂直 padding 14dp → 12dp
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Top,
@@ -484,4 +539,6 @@ data class SearchTarget(
     val query: String,
     /** 该会话内所有命中的消息下标（升序），用于 ‹ N/M › 前后跳转。 */
     val matchIndices: List<Int> = emptyList(),
+    /** 如何切换到命中所在分支/版本。 */
+    val reveal: SearchReveal = SearchReveal.Current,
 )

@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ggchat.android.R
 import com.ggchat.android.ui.theme.DsSize
 import com.ggchat.android.ui.theme.LocalDsColors
@@ -60,6 +61,8 @@ fun ChatTopBar(
     onCall: () -> Unit,
     onToggleAutoTts: () -> Unit,
     onNewChat: () -> Unit,
+    /** 当前会话模式（"快"/"专"，显示在新建按钮左侧）。 */
+    mode: ChatMode? = null,
     /** M338：正在朗读时顶栏「自动朗读」图标变蓝并循环播放声音动效（官方行为）。 */
     speaking: Boolean = false,
     /** M343：官方 loading 用同一份 playing.json 但着色 #D4D4D4，出声后才变 #426EFE。 */
@@ -218,6 +221,14 @@ fun ChatTopBar(
             }
         }
         Spacer(Modifier.width(DsSize.topBarGap))
+        if (mode != null) {
+            Text(
+                text = if (mode == ChatMode.EXPERT) "专" else "快",
+                fontSize = 12.sp,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(end = 2.dp),
+            )
+        }
         IconButton(onClick = onNewChat, modifier = Modifier.size(DsSize.topBarIconBox)) {
             Image(
                 painter = painterResource(R.drawable.ic_new_chat_web_24),
