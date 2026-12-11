@@ -1,5 +1,6 @@
 ## Irminseek
 下载地址：[https://github.com/cuppernsky/IrminSeek/releases/tag/v1.0.3.0022beta](https://github.com/cuppernsky/IrminSeek/releases/latest)
+
 基于GG Chat二次开发的DeepSeek安卓客户端，增加了对话分支管理功能，并做了一系列改动：
 
 ## 已完成改动清单（按主题）
